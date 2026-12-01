@@ -282,7 +282,8 @@ private fun LocateTargetEffect(
     LaunchedEffect(target, servers) {
         val index = servers.indexOfFirst { it.guid == target.serverGuid }
         if (index < 0) return@LaunchedEffect
-        state.scrollToItem(index, -state.layoutInfo.viewportSize.height / 3)
+        val offset = if (index == 0) 0 else -state.layoutInfo.viewportSize.height / 3
+        state.scrollToItem(index, offset)
         onHandled()
     }
 }
@@ -298,7 +299,8 @@ private fun LocateTargetEffect(
     LaunchedEffect(target, servers) {
         val index = servers.indexOfFirst { it.guid == target.serverGuid }
         if (index < 0) return@LaunchedEffect
-        state.scrollToItem(index, -state.layoutInfo.viewportSize.height / 3)
+        val offset = if (index == 0) 0 else -state.layoutInfo.viewportSize.height / 3
+        state.scrollToItem(index, offset)
         onHandled()
     }
 }
