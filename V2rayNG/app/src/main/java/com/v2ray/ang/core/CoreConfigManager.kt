@@ -1212,6 +1212,14 @@ object CoreConfigManager {
         }
     }
 
+    internal fun buildUserRule(item: RulesetItem, resolveUids: (List<String>) -> List<String>): V2rayConfig.RoutingBean.RulesBean? {
+        val rule = JsonUtil.fromJson(JsonUtil.toJson(item), V2rayConfig.RoutingBean.RulesBean::class.java) ?: return null
+        val packages = item.process.orEmpty()
+        // Dropping only the process condition would apply the remaining conditions to every app.
+        if (packages.isNotEmpty()) rule.process = resolveUids(packages).ifEmpty { return null }
+        return rule
+    }
+
     /**
      * Convert one rule item and append it to routing rules.
      */
@@ -1221,12 +1229,19 @@ object CoreConfigManager {
         v2rayConfig: V2rayConfig,
         policyGroupBalancerTags: Map<String, String>
     ) {
-        val context = configContext.context
         if (item == null || !item.enabled) {
             return
         }
 
-        val rule = JsonUtil.fromJson(JsonUtil.toJson(item), V2rayConfig.RoutingBean.RulesBean::class.java) ?: return
+        val rule = buildUserRule(item) { packages ->
+            if (SettingsManager.canUseProcessRouting()) {
+                val uidGroups = PackageUidResolver.packageUidGroups(configContext.context, packages)
+                logRoutingUidGroups(item.remarks.orEmpty(), uidGroups)
+                uidGroups.keys.toList()
+            } else {
+                emptyList()
+            }
+        } ?: return
 
         // Replace specific geoip rules with ext versions
         rule.ip?.let { ipList ->
@@ -1239,20 +1254,6 @@ object CoreConfigManager {
                 }
             }
             rule.ip = updatedIpList
-        }
-
-        if (SettingsManager.canUseProcessRouting()) {
-            // Convert process package names to UIDs. A UID rule matches every package that
-            // reports the UID, so the group is resolved once and logged for auditability.
-            rule.process?.let { processList ->
-                if (processList.isNotEmpty()) {
-                    val uidGroups = PackageUidResolver.packageUidGroups(context, processList)
-                    logRoutingUidGroups(item.remarks.orEmpty(), uidGroups)
-                    rule.process = uidGroups.keys.toList().ifEmpty { null }
-                }
-            }
-        } else {
-            rule.process = null
         }
 
         val outboundTag = rule.outboundTag
