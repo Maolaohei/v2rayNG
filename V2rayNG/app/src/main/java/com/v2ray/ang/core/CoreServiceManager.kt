@@ -182,6 +182,9 @@ object CoreServiceManager {
         if (!isRunning()) {
             error("Core failed to start")
         }
+        // Opt in to Bray-Core's mobile fast-fail timeouts for this core run. The
+        // NetworkMonitor callback below notifies the core again on every network change.
+        CoreNativeManager.notifyNetworkChanged()
         TrafficStatsManager.startServiceTracking()
 
         if (browserDialer != null) {
@@ -297,6 +300,7 @@ object CoreServiceManager {
             connectivity = connectivity,
             onUnderlyingNetworksChanged = { networks -> serviceControl?.get()?.setUnderlyingNetworks(networks) },
             onHandover = { reloadCore() },
+            onNetworkChanged = { CoreNativeManager.notifyNetworkChanged() },
         ).also { it.register() }
     }
 

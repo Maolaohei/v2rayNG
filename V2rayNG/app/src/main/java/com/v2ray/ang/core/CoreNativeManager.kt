@@ -52,6 +52,20 @@ object CoreNativeManager {
         }
     }
 
+    /**
+     * Tell Bray-Core that the Android network has changed.
+     *
+     * Resets pooled XHTTP connections, multiplex workers and DNS state that still
+     * belong to the previous network, and enables its mobile fast-fail timeouts.
+     */
+    fun notifyNetworkChanged() {
+        try {
+            Libv2ray.notifyNetworkChanged()
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to notify V2Ray core of network change", e)
+        }
+    }
+
 
     /**
      * Get V2Ray core version.

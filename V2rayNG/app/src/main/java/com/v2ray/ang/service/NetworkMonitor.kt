@@ -22,11 +22,14 @@ import kotlinx.coroutines.launch
  *
  * Only used from Android P and above, see CoreServiceManager.startNetworkMonitor().
  * [onHandover] is invoked on a background thread after the debounce window and may block.
+ * [onNetworkChanged] is invoked immediately from the NetworkCallback so the core can
+ * drop connections and cached DNS state that belong to the previous network.
  */
 class NetworkMonitor(
     private val connectivity: ConnectivityManager,
     private val onUnderlyingNetworksChanged: (Array<Network>?) -> Unit,
     private val onHandover: () -> Unit,
+    private val onNetworkChanged: () -> Unit = {},
 ) {
     private companion object {
         const val HANDOVER_DEBOUNCE_MS = 1000L
@@ -58,6 +61,7 @@ class NetworkMonitor(
             val previous = upstream
             upstream = network
             onUnderlyingNetworksChanged(arrayOf(network))
+            notifyNetworkChanged()
             if (previous != null && previous != network) {
                 scheduleHandover(network)
             }
@@ -70,6 +74,7 @@ class NetworkMonitor(
 
         override fun onLost(network: Network) {
             onUnderlyingNetworksChanged(null)
+            notifyNetworkChanged()
         }
     }
 
@@ -114,6 +119,14 @@ class NetworkMonitor(
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to handle upstream change", e)
             }
+        }
+    }
+
+    private fun notifyNetworkChanged() {
+        try {
+            onNetworkChanged()
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to notify core of network change", e)
         }
     }
 }
