@@ -103,3 +103,31 @@ hev-socks5-tunnel   74a76b9eca60f34b72f333f8664d353a0c9adf20  (2.21.0)
   https://github.com/Maolaohei/v2rayNG/releases/tag/2026.12.21
   挂载 10 个 APK：fdroid 与 playstore 各 arm64-v8a / armeabi-v7a / universal /
   x86 / x86_64，fdroid universal 77,276,983 字节。
+
+## 内核热更新发版（2026.12.21.2）
+
+- 上游内核包装仓库 `Maolaohei/AndroidLibXrayLite-Bray-Core-` 发布
+  `bray-2026.12.22`，构建自 Bray-Core `2026.12.22`（`ed1d37bf`）。
+  新增内容为恢复 TUN 入站并重新注册配置加载器/入站创建器，以及 TCP/UDP
+  热路径的分配与吞吐优化。
+- 下载的 `libv2ray.aar` 为 52,379,137 字节，SHA-256
+  `f5f7e18a4f81c0e28a03cbfcf217442d711bd4b8ec40e41ce95b886720405eff`，
+  与 GitHub Release asset digest 一致；仅刷新被 `.gitignore` 忽略的
+  `V2rayNG/app/libs/libv2ray.aar`，内核二进制不入库。
+- 版本升至 `2.4.8 (768)`，提交 `c00535993fdc632034ffc8aa734140512ca5427b`，
+  标签 `2026.12.21.2`（同日第二次发版沿用历史 `.2` 重发惯例），已推送
+  `f17e2e2e..c0053599`。保留上一轮 `2026.12.21` Release 与 tag。
+- 本地验证（JDK 21 + Gradle 9.8.0 + 阿里云 init script）：
+  `:app:testFdroidDebugUnitTest :app:assembleDebug` BUILD SUCCESSFUL in 1m 42s，
+  92 actionable tasks；43 个 testsuite XML，227 tests，0 failures，0 errors，
+  1 skipped；fdroid 与 playstore 各生成 5 个 debug APK。
+- push 触发 `Build APK` run `50684885341` success（日志确认
+  `Using libv2ray bray-2026.12.22`、下载 52,379,137 字节、单测和 APK 构建成功；
+  push 事件的 `Upload to release` 按工作流条件 skipped）；`Validate Fastlane metadata`
+  run `50684885284` success。
+- `workflow_dispatch -f release_tag=2026.12.21.2`：run `50685409686` success，
+  日志确认使用 `bray-2026.12.22` 并上传 10 个 APK。
+- 新 GitHub Release `V2rayNG 2026.12.21`（pre-release，tag `2026.12.21.2`）：
+  https://github.com/Maolaohei/v2rayNG/releases/tag/2026.12.21.2
+  fdroid 与 playstore 各 arm64-v8a / armeabi-v7a / universal / x86 / x86_64；
+  fdroid universal 77,676,643 字节，playstore universal 77,676,563 字节。
