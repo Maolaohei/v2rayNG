@@ -92,4 +92,14 @@ hev-socks5-tunnel   74a76b9eca60f34b72f333f8664d353a0c9adf20  (2.21.0)
 
 ## 发版
 
-- 版本：`2.4.7 (767)`，标签 `2026.12.21`，待提交推送。
+- 已先删除历史 52 个 GitHub Release 与 56 个旧 tag；仓库现只保留本次
+  `2026.12.21` 标签。
+- 版本：`2.4.7 (767)`，提交 `5d393826`，标签 `2026.12.21`，已推送
+  `953b0cfb..5d393826`。
+- push 触发 `Build APK`：run `50671681138` success；`Validate Fastlane metadata`：
+  run `50671681088` success。
+- `workflow_dispatch -f release_tag=2026.12.21`：run `50672517892` success。
+- GitHub Release `V2rayNG 2026.12.21`（pre-release）：
+  https://github.com/Maolaohei/v2rayNG/releases/tag/2026.12.21
+  挂载 10 个 APK：fdroid 与 playstore 各 arm64-v8a / armeabi-v7a / universal /
+  x86 / x86_64，fdroid universal 77,276,983 字节。
