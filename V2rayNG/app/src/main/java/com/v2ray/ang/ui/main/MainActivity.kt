@@ -59,32 +59,29 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : HelperBaseComponentActivity() {
 
-    private enum class VpnConsentPurpose { START_SERVICE, SWITCH_MODE }
-
     private val mainViewModel: MainViewModel by viewModels {
         MainViewModel.Factory(application, MainRepository(application as AngApplication))
     }
 
     private val requestVpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            val purpose = pendingVpnPurpose
-            pendingVpnPurpose = null
+            val pending = pendingVpnConsent
+            pendingVpnConsent = null
             val granted = it.resultCode == RESULT_OK
-            when (purpose) {
-                VpnConsentPurpose.START_SERVICE -> if (granted) startV2Ray()
-                VpnConsentPurpose.SWITCH_MODE -> {
+            when (pending) {
+                PendingVpnConsent.StartService -> if (granted) startV2Ray()
+                is PendingVpnConsent.SwitchMode -> {
                     if (granted) {
-                        applyRunMode(RunMode.VPN)
+                        applyRunMode(pending.target)
                     } else {
-                        mainViewModel.setModeSwitchState(false)
-                        mainViewModel.updateRunMode(SettingsManager.getRunMode())
+                        mainViewModel.completeModeSwitch(SettingsManager.getRunMode())
                     }
                 }
                 null -> Unit
             }
         }
 
-    private var pendingVpnPurpose: VpnConsentPurpose? = null
+    private var pendingVpnConsent: PendingVpnConsent? = null
     private var modeSwitchJob: Job? = null
     private var startServiceJob: Job? = null
 
@@ -113,12 +110,18 @@ class MainActivity : HelperBaseComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingVpnPurpose = savedInstanceState?.getString(KEY_VPN_PURPOSE)
-            ?.let { name -> VpnConsentPurpose.entries.firstOrNull { it.name == name } }
+        pendingVpnConsent = PendingVpnConsent.restore(
+            savedInstanceState?.getString(KEY_VPN_PURPOSE),
+            savedInstanceState?.getString(KEY_VPN_TARGET_MODE)
+        )
         mainViewModel.onAction(MainAction.Initialize)
-        mainViewModel.updateRunMode(SettingsManager.getRunMode())
-        if (pendingVpnPurpose == VpnConsentPurpose.SWITCH_MODE) {
-            mainViewModel.setModeSwitchState(true, RunMode.VPN)
+        val storedMode = SettingsManager.getRunMode()
+        val pending = pendingVpnConsent
+        if (pending is PendingVpnConsent.SwitchMode) {
+            // Restore UI intent only; Android delivers the existing consent result, never relaunch it.
+            mainViewModel.restorePendingModeSwitch(pending.target, storedMode)
+        } else {
+            mainViewModel.reconcileModeWithStorage(storedMode)
         }
 
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
@@ -126,14 +129,24 @@ class MainActivity : HelperBaseComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        pendingVpnPurpose?.let { outState.putString(KEY_VPN_PURPOSE, it.name) }
+        pendingVpnConsent?.let { pending ->
+            outState.putString(KEY_VPN_PURPOSE, pending.purposeName())
+            pending.targetName()?.let { outState.putString(KEY_VPN_TARGET_MODE, it) }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (!mainViewModel.uiState.value.isSwitchingMode) {
-            mainViewModel.updateRunMode(SettingsManager.getRunMode())
+        if (!isChangingConfigurations) {
+            // Secondary screens such as Per-App Proxy change settings while this Activity
+            // is stopped; consume their pending restart when returning to the foreground.
+            applyPendingUiSettings()
         }
+        val storedMode = SettingsManager.getRunMode()
+        mainViewModel.reconcileModeWithStorage(storedMode)
+        // A service can stop or be reclaimed while we are in the background. Re-read its
+        // state instead of trusting the last event; this message alone starts nothing.
+        mainViewModel.requestServiceStateRefresh()
     }
 
     override fun onStop() {
@@ -148,8 +161,8 @@ class MainActivity : HelperBaseComponentActivity() {
     override fun onDestroy() {
         modeSwitchJob?.cancel()
         startServiceJob?.cancel()
-        if (pendingVpnPurpose != VpnConsentPurpose.SWITCH_MODE) {
-            mainViewModel.setModeSwitchState(false)
+        if (pendingVpnConsent !is PendingVpnConsent.SwitchMode) {
+            mainViewModel.completeModeSwitch(SettingsManager.getRunMode())
         }
         super.onDestroy()
     }
@@ -236,7 +249,7 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun requestServiceStart() {
-        if (mainViewModel.uiState.value.isSwitchingMode) return
+        if (mainViewModel.uiState.value.isSwitchingMode || pendingVpnConsent != null) return
         when (mainViewModel.uiState.value.runMode.prerequisite) {
             com.v2ray.ang.enums.RunModePrerequisite.NONE -> startV2Ray()
             com.v2ray.ang.enums.RunModePrerequisite.VPN_CONSENT -> {
@@ -244,8 +257,14 @@ class MainActivity : HelperBaseComponentActivity() {
                 if (intent == null) {
                     startV2Ray()
                 } else {
-                    pendingVpnPurpose = VpnConsentPurpose.START_SERVICE
-                    requestVpnPermission.launch(intent)
+                    pendingVpnConsent = PendingVpnConsent.StartService
+                    try {
+                        requestVpnPermission.launch(intent)
+                    } catch (e: Exception) {
+                        pendingVpnConsent = null
+                        LogUtil.e(AppConfig.TAG, "Failed to request VPN consent", e)
+                        toastError(R.string.toast_failure)
+                    }
                 }
             }
             com.v2ray.ang.enums.RunModePrerequisite.ROOT_ACCESS -> {
@@ -264,19 +283,20 @@ class MainActivity : HelperBaseComponentActivity() {
 
     private fun requestRunMode(target: RunMode) {
         val state = mainViewModel.uiState.value
-        if (state.isSwitchingMode || target == SettingsManager.getRunMode()) return
+        if (state.isSwitchingMode || pendingVpnConsent != null ||
+            target == SettingsManager.getRunMode()
+        ) return
         when (target.prerequisite) {
             com.v2ray.ang.enums.RunModePrerequisite.NONE -> applyRunMode(target)
             com.v2ray.ang.enums.RunModePrerequisite.ROOT_ACCESS -> {
-                mainViewModel.setModeSwitchState(true, target)
                 modeSwitchJob?.cancel()
+                mainViewModel.beginModeSwitch(target)
                 modeSwitchJob = lifecycleScope.launch {
                     val granted = withContext(Dispatchers.IO) { RootManager.refresh() }
                     if (granted) {
                         applyRunMode(target)
                     } else {
-                        mainViewModel.setModeSwitchState(false)
-                        mainViewModel.updateRunMode(SettingsManager.getRunMode())
+                        mainViewModel.completeModeSwitch(SettingsManager.getRunMode())
                         toastError(R.string.toast_root_mode_unavailable)
                     }
                 }
@@ -292,13 +312,13 @@ class MainActivity : HelperBaseComponentActivity() {
                 if (intent == null) {
                     applyRunMode(target)
                 } else {
-                    mainViewModel.setModeSwitchState(true, target)
-                    pendingVpnPurpose = VpnConsentPurpose.SWITCH_MODE
+                    mainViewModel.beginModeSwitch(target)
+                    pendingVpnConsent = PendingVpnConsent.SwitchMode(target)
                     try {
                         requestVpnPermission.launch(intent)
                     } catch (e: Exception) {
-                        pendingVpnPurpose = null
-                        mainViewModel.setModeSwitchState(false)
+                        pendingVpnConsent = null
+                        mainViewModel.completeModeSwitch(SettingsManager.getRunMode())
                         LogUtil.e(AppConfig.TAG, "Failed to request VPN consent", e)
                         toastError(R.string.toast_failure)
                     }
@@ -310,13 +330,14 @@ class MainActivity : HelperBaseComponentActivity() {
     /** Commits an already-authorized mode exactly once and restarts a live core if needed. */
     private fun applyRunMode(target: RunMode) {
         val previous = SettingsManager.getRunMode()
-        mainViewModel.setModeSwitchState(false)
         if (previous == target) {
-            mainViewModel.updateRunMode(previous)
+            mainViewModel.completeModeSwitch(previous)
             return
         }
         SettingsManager.setRunMode(target)
-        mainViewModel.updateRunMode(target)
+        // Close the transition only after the new mode is durable, so a resume mid-switch
+        // can never mistake the old persisted value for the final result.
+        mainViewModel.completeModeSwitch(target)
         mainViewModel.clearStartError()
         if (mainViewModel.uiState.value.isRunning) {
             toast(R.string.home_mode_switch_restart)
@@ -344,6 +365,7 @@ class MainActivity : HelperBaseComponentActivity() {
 
     companion object {
         private const val KEY_VPN_PURPOSE = "main_vpn_consent_purpose"
+        private const val KEY_VPN_TARGET_MODE = "main_vpn_consent_target_mode"
     }
 
     private fun importManually(createConfigType: Int) {

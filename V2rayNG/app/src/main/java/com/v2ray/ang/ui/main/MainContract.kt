@@ -3,6 +3,7 @@ package com.v2ray.ang.ui.main
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.GroupMapItem
 import com.v2ray.ang.dto.LocateTarget
+import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.RunMode
 
 /** Locale-neutral state formatted only when it reaches the main UI. */
@@ -33,6 +34,106 @@ data class MainUiState(
     val lastStartError: String? = null,
     val shareQRCodeBitmap: android.graphics.Bitmap? = null
 )
+
+/**
+ * In-flight VPN authorization. Kept separate from [MainUiState] because it survives
+ * Activity recreation but is owned by the Activity result launcher. Only the target
+ * mode is persisted for a switch; the actual mode is still read from SettingsManager.
+ */
+internal sealed interface PendingVpnConsent {
+    data object StartService : PendingVpnConsent
+    data class SwitchMode(val target: RunMode) : PendingVpnConsent
+
+    fun purposeName(): String = when (this) {
+        StartService -> PURPOSE_START_SERVICE
+        is SwitchMode -> PURPOSE_SWITCH_MODE
+    }
+
+    fun targetName(): String? = (this as? SwitchMode)?.target?.name
+
+    companion object {
+        const val PURPOSE_START_SERVICE = "START_SERVICE"
+        const val PURPOSE_SWITCH_MODE = "SWITCH_MODE"
+
+        fun restore(purpose: String?, targetName: String?): PendingVpnConsent? = when (purpose) {
+            PURPOSE_START_SERVICE -> StartService
+            // Older saved state only recorded SWITCH_MODE, which always meant VPN.
+            PURPOSE_SWITCH_MODE -> SwitchMode(
+                RunMode.entries.firstOrNull { it.name == targetName } ?: RunMode.VPN
+            )
+            else -> null
+        }
+    }
+}
+
+/**
+ * Aligns transient mode-switch UI state with the persisted mode without starting,
+ * stopping, or restarting anything. A pending switch survives while its target is
+ * still different from storage; once storage catches up it is acknowledged and closed.
+ */
+internal fun MainUiState.reconcileModeState(storedMode: RunMode): MainUiState {
+    if (!isSwitchingMode) {
+        return if (runMode == storedMode && pendingRunMode == null) {
+            this
+        } else {
+            copy(runMode = storedMode, pendingRunMode = null)
+        }
+    }
+    val target = pendingRunMode
+    if (target == null || target == storedMode) {
+        return copy(runMode = storedMode, isSwitchingMode = false, pendingRunMode = null)
+    }
+    return if (runMode == storedMode) this else copy(runMode = storedMode)
+}
+
+internal fun MainUiState.restoreModeSwitchState(target: RunMode, storedMode: RunMode): MainUiState =
+    copy(runMode = storedMode, isSwitchingMode = true, pendingRunMode = target)
+
+internal fun MainUiState.beginModeSwitchState(target: RunMode): MainUiState =
+    copy(isSwitchingMode = true, pendingRunMode = target)
+
+internal fun MainUiState.completeModeSwitchState(appliedMode: RunMode): MainUiState =
+    copy(runMode = appliedMode, isSwitchingMode = false, pendingRunMode = null)
+
+/**
+ * Bounded LRU cache for decoded profiles. A decoded value is copied for every caller
+ * so group caches and consumers cannot mutate the cached instance or its mutable list.
+ * Synchronizing load and invalidation also prevents an in-flight load from repopulating
+ * the cache after a business refresh cleared it.
+ */
+internal class DecodedProfileCache(private val maxEntries: Int = DEFAULT_MAX_ENTRIES) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+    }
+
+    private val entries = object : LinkedHashMap<String, ProfileItem>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ProfileItem>?): Boolean =
+            size > maxEntries
+    }
+
+    @get:Synchronized
+    val size: Int get() = entries.size
+
+    @Synchronized
+    fun getOrDecode(guid: String, decode: () -> ProfileItem?): ProfileItem? {
+        entries[guid]?.let { return it.freshCopy() }
+        val decoded = decode() ?: return null
+        entries[guid] = decoded.freshCopy()
+        return decoded.freshCopy()
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    private fun ProfileItem.freshCopy(): ProfileItem =
+        copy(proxyChainProfileList = proxyChainProfileList?.toList())
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES = 512
+    }
+}
 
 /**
  * All possible user interaction intents

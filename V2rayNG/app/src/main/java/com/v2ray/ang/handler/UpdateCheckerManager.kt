@@ -11,10 +11,21 @@ import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 object UpdateCheckerManager {
-    suspend fun checkForUpdate(includePreRelease: Boolean = false): CheckUpdateResult = withContext(Dispatchers.IO) {
+    private val updateCheckFlights = SingleFlight<Boolean, CheckUpdateResult>()
+
+    /**
+     * Coalesces concurrent update checks for the same channel into a single network request.
+     */
+    suspend fun checkForUpdate(includePreRelease: Boolean = false): CheckUpdateResult =
+        updateCheckFlights.run(includePreRelease) {
+            checkForUpdateInternal(includePreRelease)
+        }
+
+    private suspend fun checkForUpdateInternal(includePreRelease: Boolean): CheckUpdateResult = withContext(Dispatchers.IO) {
         val url = if (includePreRelease) {
             AppConfig.APP_API_URL
         } else {
@@ -30,6 +41,7 @@ object UpdateCheckerManager {
                 timeout = 5000
             )
         )
+        ensureActive()
         if (response.isNullOrEmpty()) {
             val httpPort = SettingsManager.getHttpPort()
             response = HttpUtil.getUrlContent(
@@ -43,6 +55,7 @@ object UpdateCheckerManager {
             )
                 ?: throw IllegalStateException("Failed to get response")
         }
+        ensureActive()
 
         val latestRelease = if (includePreRelease) {
             JsonUtil.fromJsonSafe(response, Array<GitHubRelease>::class.java)

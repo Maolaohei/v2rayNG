@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.PatternSyntaxException
 
 internal fun locateProfileGroupId(subscriptionId: String, groups: List<GroupMapItem>): String? {
@@ -88,6 +89,7 @@ class MainViewModel(
     // ---------- Groups & cache ----------
     private val cacheMutex = Mutex()
     private val groupDataCache = mutableMapOf<String, List<ServersCache>>()
+    private val profileDecodeCache = DecodedProfileCache()
     private val groupPageFlows = ConcurrentHashMap<String, MutableStateFlow<List<ServersCache>>>()
     private val groupLoadMutexes = ConcurrentHashMap<String, Mutex>()
     private val serverOrderPersistenceJobs = mutableMapOf<String, Job>()
@@ -103,6 +105,7 @@ class MainViewModel(
     private var bulkTestJob: Job? = null
 
     private val initialPageReady = CompletableDeferred<Unit>()
+    private val initializeStarted = AtomicBoolean(false)
 
     // ---------- Service events ----------
     init {
@@ -305,6 +308,8 @@ class MainViewModel(
 
     // ---------- Initialization ----------
     fun initialize() {
+        // The ViewModel survives configuration changes; assets and subscription sync are one-shot.
+        if (!initializeStarted.compareAndSet(false, true)) return
         viewModelScope.launch(preloadDispatcher) {
             try {
                 initialPageReady.await()
@@ -319,27 +324,35 @@ class MainViewModel(
         }
     }
 
+    /** Ask the running service for its current state; this never starts or stops it. */
+    fun requestServiceStateRefresh() {
+        dataSource.sendMsg2Service(AppConfig.MSG_REGISTER_CLIENT, "")
+    }
+
     fun refreshUiSettings() {
-        _uiState.update {
-            it.copy(
+        val storedMode = dataSource.getRunMode()
+        _uiState.update { state ->
+            state.reconcileModeState(storedMode).copy(
                 confirmRemove = dataSource.getConfirmRemove(),
-                doubleColumnDisplay = dataSource.getDoubleColumnDisplay(),
-                runMode = dataSource.getRunMode()
+                doubleColumnDisplay = dataSource.getDoubleColumnDisplay()
             )
         }
     }
 
-    fun updateRunMode(mode: RunMode) {
-        _uiState.update { it.copy(runMode = mode) }
+    fun reconcileModeWithStorage(storedMode: RunMode) {
+        _uiState.update { it.reconcileModeState(storedMode) }
     }
 
-    fun setModeSwitchState(switching: Boolean, target: RunMode? = null) {
-        _uiState.update {
-            it.copy(
-                isSwitchingMode = switching,
-                pendingRunMode = if (switching) target else null
-            )
-        }
+    fun restorePendingModeSwitch(target: RunMode, storedMode: RunMode) {
+        _uiState.update { it.restoreModeSwitchState(target, storedMode) }
+    }
+
+    fun beginModeSwitch(target: RunMode) {
+        _uiState.update { it.beginModeSwitchState(target) }
+    }
+
+    fun completeModeSwitch(appliedMode: RunMode) {
+        _uiState.update { it.completeModeSwitchState(appliedMode) }
     }
 
     fun clearStartError() {
@@ -353,7 +366,9 @@ class MainViewModel(
         val subscriptionRemarks = HashMap<String, String>()
         return guids.mapNotNull { guid ->
             currentCoroutineContext().ensureActive()
-            val profile = dataSource.decodeServerConfig(guid) ?: return@mapNotNull null
+            val profile = profileDecodeCache.getOrDecode(guid) {
+                dataSource.decodeServerConfig(guid)
+            } ?: return@mapNotNull null
             val affiliation = dataSource.decodeAffiliationInfo(guid)
             val remarks = profile.subscriptionId.takeIf { it.isNotEmpty() }
                 ?.let { id ->
@@ -364,7 +379,8 @@ class MainViewModel(
                 .orEmpty()
             ServersCache(
                 guid = guid,
-                profile = profile.copy(),
+                // getOrDecode already hands this caller a private copy.
+                profile = profile,
                 testDelayMillis = affiliation?.testDelayMillis ?: 0L,
                 subscriptionRemarks = remarks
             )
@@ -444,6 +460,7 @@ class MainViewModel(
             try {
                 if (forceRefresh) {
                     cacheMutex.withLock { groupDataCache.clear() }
+                    profileDecodeCache.clear()
                 }
                 val groups = dataSource.getSubscriptions().map {
                     GroupMapItem(
@@ -470,6 +487,7 @@ class MainViewModel(
 
                 if (groups.isEmpty()) {
                     cacheMutex.withLock { groupDataCache.clear() }
+                    profileDecodeCache.clear()
                     return@launch
                 }
 
@@ -610,6 +628,7 @@ class MainViewModel(
                         }
                     viewModelScope.launch(ioDispatcher) {
                         cacheMutex.withLock { groupDataCache.clear() }
+                        profileDecodeCache.clear()
                     }
                     setupGroupTab(forceRefresh = true)
                     toast(dataSource.getString(R.string.title_del_config_count, count))
@@ -656,6 +675,7 @@ class MainViewModel(
                     val count = removeInvalidServerInternal()
                     viewModelScope.launch(ioDispatcher) {
                         cacheMutex.withLock { groupDataCache.clear() }
+                        profileDecodeCache.clear()
                         setupGroupTab(forceRefresh = true)
                     }
                     toast(dataSource.getString(R.string.title_del_config_count, count))
@@ -687,6 +707,7 @@ class MainViewModel(
                 try {
                     sortByTestResultsInternal()
                     cacheMutex.withLock { groupDataCache.clear() }
+                    profileDecodeCache.clear()
                     setupGroupTab(forceRefresh = true).join()
                     val selectedGroup = uiState.value.selectedGroupId
                     val firstServer = loadGroup(selectedGroup).firstOrNull()?.guid
@@ -734,6 +755,8 @@ class MainViewModel(
 
     fun reloadServerList() {
         val groupId = uiState.value.selectedGroupId
+        // The selected profile may have been edited; do not reuse its decoded value.
+        profileDecodeCache.clear()
         selectedGroupLoadJob?.cancel()
         selectedGroupLoadJob = viewModelScope.launch(ioDispatcher) {
             updateGroupUi(groupId, loadGroup(groupId, forceRefresh = true))
@@ -788,6 +811,7 @@ class MainViewModel(
         viewModelScope.launch(ioDispatcher) {
             dataSource.removeServer(guid)
             cacheMutex.withLock { groupDataCache.clear() }
+            profileDecodeCache.clear()
             setupGroupTab(forceRefresh = true).join()
         }
     }
@@ -888,6 +912,7 @@ class MainViewModel(
         if (testRequests.completeBulk(requestId) == null) return
         resetTestStatus()
         viewModelScope.launch(ioDispatcher) {
+            // Only measured delays changed; keep decoded profiles and relink fresh results.
             cacheMutex.withLock { groupDataCache.clear() }
             reloadAllGroups(_uiState.value.groups.map { it.id })
         }

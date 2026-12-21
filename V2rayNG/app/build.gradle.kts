@@ -44,7 +44,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Shrink release builds by default. Opt out with -Pv2rayng.release.r8=false
+            // while bisecting a device-specific issue. See app/proguard-rules.pro for the
+            // reflection/native keeps; run device smoke tests on every signed release.
+            val releaseR8 = providers.gradleProperty("v2rayng.release.r8")
+                .orNull?.toBooleanStrictOrNull() ?: true
+            isMinifyEnabled = releaseR8
+            isShrinkResources = releaseR8
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

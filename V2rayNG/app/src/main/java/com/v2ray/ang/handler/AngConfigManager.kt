@@ -31,13 +31,124 @@ import com.v2ray.ang.util.QRCodeDecoder
 import com.v2ray.ang.util.Utils
 import okhttp3.Headers
 import java.net.URI
+import java.security.MessageDigest
+import java.util.ArrayDeque
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+
+internal data class ParsedProfile(
+    val profile: ProfileItem,
+    val rawConfig: String? = null,
+)
+
+/**
+ * Computes a stable fingerprint for one parsed subscription entry and plans the minimal
+ * refresh when a subscription is fetched again.
+ *
+ * The comparison deliberately ignores fields that are regenerated on every parse
+ * (addedTime, configVersion, subscriptionId) while keeping every connection-relevant field
+ * and the raw custom-config payload. Entries whose content did not change keep their GUID,
+ * which preserves test results, selection and group membership; entries that changed or
+ * expired are replaced exactly like a full refresh.
+ */
+internal object SubscriptionRefreshPlanner {
+
+    internal data class Plan(
+        val profiles: LinkedHashMap<String, ProfileItem>,
+        val rawConfigs: LinkedHashMap<String, String>,
+        val finalIndex: List<String>,
+        val createdGuids: List<String>,
+        val expiredGuids: List<String>,
+        val needsProfileWrite: Boolean,
+        val needsIndexWrite: Boolean,
+    ) {
+        val needsWrite: Boolean get() = needsProfileWrite || needsIndexWrite
+    }
+
+    fun fingerprint(profile: ProfileItem, rawConfig: String?): String {
+        val normalized = profile.copy(
+            configVersion = 0,
+            subscriptionId = "",
+            addedTime = 0L,
+        )
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(JsonUtil.toJson(normalized).toByteArray(Charsets.UTF_8))
+        // Length-prefix the raw payload so an empty raw config is distinct from a missing one.
+        if (rawConfig != null) {
+            digest.update(1.toByte())
+            digest.update(rawConfig.toByteArray(Charsets.UTF_8))
+        } else {
+            digest.update(0.toByte())
+        }
+        return digest.digest().joinToString("") { byte ->
+            (byte.toInt() and 0xff).toString(16).padStart(2, '0')
+        }
+    }
+
+    fun plan(
+        existingGuids: List<String>,
+        existingProfiles: Map<String, ProfileItem?>,
+        existingRawConfigs: Map<String, String?>,
+        parsed: List<ParsedProfile>,
+        newGuid: () -> String,
+    ): Plan {
+        val oldIndex = existingGuids.distinct()
+        val reusable = HashMap<String, ArrayDeque<String>>()
+        // saveServerProfiles stores parsed order reversed at the front of the group index.
+        // Traversing the old index bottom-up recovers parse order, which keeps FIFO matching
+        // for duplicate identical entries stable across refreshes (and therefore a no-op).
+        for (guid in oldIndex.asReversed()) {
+            val oldProfile = existingProfiles[guid] ?: continue
+            val fingerprint = fingerprint(oldProfile, existingRawConfigs[guid])
+            reusable.getOrPut(fingerprint) { ArrayDeque() }.addLast(guid)
+        }
+
+        val profiles = LinkedHashMap<String, ProfileItem>()
+        val rawConfigs = LinkedHashMap<String, String>()
+        val created = ArrayList<String>()
+        for (item in parsed) {
+            val fingerprint = fingerprint(item.profile, item.rawConfig)
+            val queue = reusable[fingerprint]
+            val guid = if (queue != null && queue.isNotEmpty()) {
+                queue.removeFirst()
+            } else {
+                newGuid().also { created.add(it) }
+            }
+            profiles[guid] = item.profile
+            item.rawConfig?.let { rawConfigs[guid] = it }
+        }
+
+        val keptGroups = ProfileReplacement.findKeptGroups(
+            replacedProfiles = oldIndex.associateWith { existingProfiles[it] },
+            profiles = profiles.values,
+        )
+        val finalIndex = ArrayList<String>(keptGroups.size + profiles.size)
+        val indexed = HashSet<String>()
+        keptGroups.forEach { guid ->
+            if (indexed.add(guid)) finalIndex.add(guid)
+        }
+        // MmkvManager.saveServerProfiles inserts every new GUID at the head of the list.
+        profiles.keys.forEach { guid ->
+            if (indexed.add(guid)) finalIndex.add(0, guid)
+        }
+
+        val expired = oldIndex.filter { it !in indexed }
+        val needsProfileWrite = created.isNotEmpty() || expired.isNotEmpty()
+        val needsIndexWrite = finalIndex != existingGuids
+        return Plan(
+            profiles = profiles,
+            rawConfigs = rawConfigs,
+            finalIndex = finalIndex,
+            createdGuids = created,
+            expiredGuids = expired,
+            needsProfileWrite = needsProfileWrite,
+            needsIndexWrite = needsIndexWrite,
+        )
+    }
+}
 
 object AngConfigManager {
-
-    private data class ParsedProfile(
-        val profile: ProfileItem,
-        val rawConfig: String? = null,
-    )
 
     // Parser mapping for different config types (lazy initialized)
     private val configFmtParsers: Map<String, (String) -> ProfileItem?> by lazy {
@@ -246,9 +357,20 @@ object AngConfigManager {
      * @return The number of configurations parsed.
      */
     private fun parseBatchConfig(servers: String?, subid: String, append: Boolean): Int {
+        val allConfigs = parseShareProfiles(servers, subid)
+        if (allConfigs.isNotEmpty()) {
+            commitProfiles(allConfigs, subid, append)
+        }
+        return allConfigs.size
+    }
+
+    /**
+     * Parses share-link style configs without writing anything to storage.
+     */
+    private fun parseShareProfiles(servers: String?, subid: String): List<ParsedProfile> {
         try {
             if (servers == null) {
-                return 0
+                return emptyList()
             }
             val subItem = MmkvManager.decodeSubscription(subid)
 
@@ -273,21 +395,13 @@ object AngConfigManager {
             val v2raynConfigs = V2rayNFmt.parse(v2raynLines, subid)
             val allConfigs = v2raynConfigs + configs
 
-            if (allConfigs.isNotEmpty()) {
-                commitProfiles(
-                    configs = allConfigs.map(::ParsedProfile),
-                    subid = subid,
-                    append = append,
-                )
-            }
-
-            return allConfigs.size
+            return allConfigs.map(::ParsedProfile)
         } catch (e: ProfileStorageException) {
             throw e
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to parse batch config", e)
         }
-        return 0
+        return emptyList()
     }
 
     /**
@@ -329,8 +443,19 @@ object AngConfigManager {
      * @return The number of configurations parsed.
      */
     private fun parseCustomConfigServer(server: String?, subid: String, append: Boolean): Int {
+        val configs = parseCustomProfiles(server, subid)
+        if (configs.isNotEmpty()) {
+            commitProfiles(configs, subid, append)
+        }
+        return configs.size
+    }
+
+    /**
+     * Parses custom JSON/outbound/WireGuard configs without writing anything to storage.
+     */
+    private fun parseCustomProfiles(server: String?, subid: String): List<ParsedProfile> {
         if (server == null) {
-            return 0
+            return emptyList()
         }
         if (server.contains("inbounds")
             && server.contains("outbounds")
@@ -350,8 +475,7 @@ object AngConfigManager {
                             rawConfig = JsonUtil.toJsonPretty(srv) ?: "",
                         )
                     }
-                    commitProfiles(configs, subid, append)
-                    return configs.size
+                    return configs
                 }
             } catch (e: ProfileStorageException) {
                 throw e
@@ -364,54 +488,39 @@ object AngConfigManager {
                 val config = CustomFmt.parse(server)
                 config.subscriptionId = subid
                 config.description = generateDescription(config)
-                commitProfiles(
-                    configs = listOf(ParsedProfile(config, server)),
-                    subid = subid,
-                    append = append,
-                )
-                return 1
+                return listOf(ParsedProfile(config, server))
             } catch (e: ProfileStorageException) {
                 throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to parse custom config server as single config", e)
             }
-            return 0
+            return emptyList()
         } else if (!server.contains("outbounds") && server.contains("protocol")) {
             try {
                 val (config, rawOutbound) = CustomOutboundFmt.parse(server)
                 config.subscriptionId = subid
                 config.description = generateDescription(config)
-                commitProfiles(
-                    configs = listOf(ParsedProfile(config, rawOutbound)),
-                    subid = subid,
-                    append = append,
-                )
-                return 1
+                return listOf(ParsedProfile(config, rawOutbound))
             } catch (e: ProfileStorageException) {
                 throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to parse custom outbound", e)
             }
-            return 0
+            return emptyList()
         } else if (server.startsWith("[Interface]") && server.contains("[Peer]")) {
             try {
                 val config = WireguardFmt.parseWireguardConfFile(server)
                 config.subscriptionId = subid
                 config.description = generateDescription(config)
-                commitProfiles(
-                    configs = listOf(ParsedProfile(config, server)),
-                    subid = subid,
-                    append = append,
-                )
-                return 1
+                return listOf(ParsedProfile(config, server))
             } catch (e: ProfileStorageException) {
                 throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to parse WireGuard config file", e)
             }
-            return 0
+            return emptyList()
         } else {
-            return 0
+            return emptyList()
         }
     }
 
@@ -479,10 +588,62 @@ object AngConfigManager {
     /**
      * Updates the configuration via a subscription.
      *
+     * Concurrent calls for the same subscription ID share one in-flight update, regardless of
+     * whether they originate from the update service, the subscription list or the import flow.
+     * The first caller performs the network/parse/write work; other callers wait for and receive
+     * the same result. A slot is always released once the leader finishes or fails.
+     *
      * @param it The subscription item.
      * @return Subscription update result.
      */
     fun updateConfigViaSub(it: SubscriptionCache): SubscriptionUpdateResult {
+        val key = it.guid
+        if (key.isBlank()) {
+            return updateConfigViaSubInternal(it)
+        }
+        while (true) {
+            val existing = subscriptionUpdateFlights[key]
+            if (existing != null) {
+                return awaitSubscriptionUpdate(existing)
+            }
+            val flight = CompletableFuture<SubscriptionUpdateResult>()
+            if (subscriptionUpdateFlights.putIfAbsent(key, flight) != null) {
+                continue
+            }
+            try {
+                val result = updateConfigViaSubInternal(it)
+                flight.complete(result)
+                return result
+            } catch (t: Throwable) {
+                flight.completeExceptionally(t)
+                throw t
+            } finally {
+                subscriptionUpdateFlights.remove(key, flight)
+            }
+        }
+    }
+
+    private fun awaitSubscriptionUpdate(
+        flight: CompletableFuture<SubscriptionUpdateResult>
+    ): SubscriptionUpdateResult {
+        return try {
+            flight.get()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            LogUtil.w(AppConfig.TAG, "Interrupted while waiting for in-flight subscription update")
+            SubscriptionUpdateResult(failureCount = 1)
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            if (cause is Error) throw cause
+            LogUtil.e(AppConfig.TAG, "In-flight subscription update failed", cause ?: e)
+            SubscriptionUpdateResult(failureCount = 1)
+        }
+    }
+
+    private val subscriptionUpdateFlights =
+        ConcurrentHashMap<String, CompletableFuture<SubscriptionUpdateResult>>()
+
+    private fun updateConfigViaSubInternal(it: SubscriptionCache): SubscriptionUpdateResult {
         try {
             // Check if disabled
             if (!it.subscription.enabled) {
@@ -625,14 +786,80 @@ object AngConfigManager {
      * @return The number of configurations parsed.
      */
     private fun parseConfigViaSub(server: String?, subid: String, append: Boolean): Int {
-        var count = parseBatchConfig(Utils.decode(server), subid, append)
-        if (count <= 0) {
-            count = parseBatchConfig(server, subid, append)
+        val parsed = parseSubscriptionProfiles(server, subid)
+        if (parsed.isEmpty()) {
+            return 0
         }
-        if (count <= 0) {
-            count = parseCustomConfigServer(server, subid, append)
+        if (append) {
+            commitProfiles(parsed, subid, append = true)
+            return parsed.size
         }
-        return count
+        applySubscriptionRefresh(parsed, subid)
+        return parsed.size
+    }
+
+    /**
+     * Parses all supported subscription response formats without touching storage.
+     */
+    internal fun parseSubscriptionProfiles(server: String?, subid: String): List<ParsedProfile> {
+        val decoded = try {
+            Utils.decode(server)
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to decode subscription payload", e)
+            ""
+        }
+        var parsed = parseShareProfiles(decoded, subid)
+        if (parsed.isEmpty()) {
+            parsed = parseShareProfiles(server, subid)
+        }
+        if (parsed.isEmpty()) {
+            parsed = parseCustomProfiles(server, subid)
+        }
+        return parsed
+    }
+
+    /**
+     * Refreshes one subscription while preserving unchanged profile GUIDs and doing no profile
+     * writes (and no index write) when the rendered content is already identical.
+     */
+    internal fun applySubscriptionRefresh(parsed: List<ParsedProfile>, subid: String) {
+        if (parsed.isEmpty()) return
+        val existingGuids = MmkvManager.decodeServerList(subid)
+        val existingProfiles = existingGuids.associateWith { guid ->
+            MmkvManager.decodeServerConfig(guid)
+        }
+        val existingRawConfigs = existingGuids.associateWith { guid ->
+            MmkvManager.decodeServerRaw(guid)
+        }
+        val plan = SubscriptionRefreshPlanner.plan(
+            existingGuids = existingGuids,
+            existingProfiles = existingProfiles,
+            existingRawConfigs = existingRawConfigs,
+            parsed = parsed,
+            newGuid = Utils::getUuid,
+        )
+        when {
+            plan.needsProfileWrite -> {
+                MmkvManager.saveServerProfiles(
+                    profiles = plan.profiles,
+                    rawConfigs = plan.rawConfigs,
+                    subscriptionId = subid,
+                    append = false,
+                )
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "Subscription refresh applied: preserved=${plan.profiles.size - plan.createdGuids.size}, " +
+                        "created=${plan.createdGuids.size}, expired=${plan.expiredGuids.size}"
+                )
+            }
+
+            plan.needsIndexWrite -> {
+                MmkvManager.encodeServerList(plan.finalIndex.toMutableList(), subid)
+                LogUtil.i(AppConfig.TAG, "Subscription refresh updated index order only")
+            }
+
+            else -> LogUtil.i(AppConfig.TAG, "Subscription refresh unchanged; skipped profile writes")
+        }
     }
 
     /**

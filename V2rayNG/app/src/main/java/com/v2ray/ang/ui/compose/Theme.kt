@@ -147,15 +147,15 @@ fun extendedColors(): ExtendedColors = if (LocalDarkTheme.current) {
 }
 
 object ThemeManager {
-    private val _themeMode = MutableStateFlow(
-        MmkvManager.decodeSettingsString(AppConfig.PREF_UI_MODE_NIGHT, "0") ?: "0"
-    )
+    // Compose needs the first frame's values synchronously. Keep safe defaults until
+    // AngApplication.onCreate() calls initialize(), before any Activity composes a theme.
+    private val _themeMode = MutableStateFlow("0")
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
-    private val _dynamicColorEnabled = MutableStateFlow(
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_DYNAMIC_COLOR, true)
-    )
+    private val _dynamicColorEnabled = MutableStateFlow(true)
     val dynamicColorEnabled: StateFlow<Boolean> = _dynamicColorEnabled.asStateFlow()
+    @Volatile
+    private var initialized = false
 
     fun setThemeMode(mode: String) {
         MmkvManager.encodeSettings(AppConfig.PREF_UI_MODE_NIGHT, mode)
@@ -167,7 +167,22 @@ object ThemeManager {
         _dynamicColorEnabled.value = enabled
     }
 
+    /** Loads persisted values once so the first composed frame has the right theme. */
+    @Synchronized
+    fun initialize() {
+        if (initialized) return
+        loadFromStorage()
+        initialized = true
+    }
+
+    /** Forces a reload when preferences were changed outside this process. */
+    @Synchronized
     fun refresh() {
+        loadFromStorage()
+        initialized = true
+    }
+
+    private fun loadFromStorage() {
         _themeMode.value =
             MmkvManager.decodeSettingsString(AppConfig.PREF_UI_MODE_NIGHT, "0") ?: "0"
         _dynamicColorEnabled.value =

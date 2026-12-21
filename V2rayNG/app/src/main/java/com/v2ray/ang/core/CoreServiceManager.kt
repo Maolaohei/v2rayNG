@@ -49,6 +49,10 @@ import libv2ray.CoreController
 import libv2ray.ProcessFinder
 import java.lang.ref.SoftReference
 import java.net.InetSocketAddress
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 object CoreServiceManager {
 
@@ -65,21 +69,35 @@ object CoreServiceManager {
     private var currentConfig: ProfileItem? = null
     private var processFinder: XrayProcessFinder? = null
     private var browserDialer: IDialerService? = null
+    @Volatile
     private var networkMonitor: NetworkMonitor? = null
     private val connectionTestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /**
-     * Scope for the core start/stop work that outlives a single caller. Tracked through
-     * [stopJob] so a stop can be awaited instead of guessed at with a fixed sleep.
-     */
+    /** Scope for awaiting asynchronous lifecycle work and coordinating ordered broadcasts. */
     private val coreOpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * Every native start, stop and in-place reload runs on this single daemon lane.
+     * Connectivity callbacks, ordered restarts and service teardown therefore observe
+     * one deterministic order instead of racing check-then-act on [isRunning].
+     */
+    private val lifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "v2rayng-core-lifecycle").apply { isDaemon = true }
+    }
+
+    /** Guards native calls that can outlive a service (measurement/traffic queries included). */
+    private val nativeCallLock = ReentrantLock(true)
+
+    /** Set only on the lifecycle lane; read by connection tests to reject work during reload. */
     /** Teardown started by [stopCoreLoop], null while no stop is in flight. */
     @Volatile
     private var stopJob: Job? = null
 
     @Volatile
     private var isReloading = false
+
+    @Volatile
+    private var receiverRegistered = false
 
     /** Tun descriptor the core was started with, null in the proxy only and root run modes. */
     private var currentVpnInterface: ParcelFileDescriptor? = null
@@ -116,6 +134,15 @@ object CoreServiceManager {
         vpnInterface: ParcelFileDescriptor?,
         notifyStartSuccess: Boolean = true
     ): Boolean {
+        return submitLifecycle {
+            startCoreLoopLocked(vpnInterface, notifyStartSuccess)
+        }.awaitLifecycleResult("start") { false }
+    }
+
+    private fun startCoreLoopLocked(
+        vpnInterface: ParcelFileDescriptor?,
+        notifyStartSuccess: Boolean,
+    ): Boolean {
         if (isRunning()) {
             LogUtil.w(AppConfig.TAG, "StartCore-Manager: Core already running")
             return false
@@ -127,15 +154,15 @@ object CoreServiceManager {
             return false
         }
 
-        try {
+        return try {
             doStartCoreLoop(service, vpnInterface, notifyStartSuccess)
-            return true
+            true
         } catch (e: Exception) {
             val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
             LogUtil.e(AppConfig.TAG, "StartCore-Manager: $message", e)
+            rollbackFailedStart(service)
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
-            NotificationManager.cancelNotification()
-            return false
+            false
         }
     }
 
@@ -149,7 +176,10 @@ object CoreServiceManager {
         mFilter.addAction(Intent.ACTION_SCREEN_ON)
         mFilter.addAction(Intent.ACTION_SCREEN_OFF)
         mFilter.addAction(Intent.ACTION_USER_PRESENT)
-        ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
+        if (!receiverRegistered) {
+            ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
+            receiverRegistered = true
+        }
 
         currentVpnInterface = vpnInterface
         launchCore(service, vpnInterface, notifyStartSuccess = notifyStartSuccess)
@@ -162,6 +192,16 @@ object CoreServiceManager {
         vpnInterface: ParcelFileDescriptor?,
         isReload: Boolean = false,
         notifyStartSuccess: Boolean = true
+    ) = nativeCallLock.withLock {
+        launchCoreLocked(service, vpnInterface, isReload, notifyStartSuccess)
+    }
+
+    @Throws(Exception::class)
+    private fun launchCoreLocked(
+        service: Service,
+        vpnInterface: ParcelFileDescriptor?,
+        isReload: Boolean,
+        notifyStartSuccess: Boolean,
     ) {
         val guid = MmkvManager.getSelectServer() ?: error("No server selected")
         val config = MmkvManager.decodeServerConfig(guid) ?: error("Failed to decode server config")
@@ -189,39 +229,51 @@ object CoreServiceManager {
         if (dialerAddr.isNotNullEmpty()) {
             CoreNativeManager.reconcileBrowserDialer(dialerAddr)
         }
-        coreController.startLoop(result.content, tunFd)
+        try {
+            coreController.startLoop(result.content, tunFd)
 
-        if (!isRunning()) {
-            error("Core failed to start")
-        }
-        // Opt in to Bray-Core's mobile fast-fail timeouts for this core run. The
-        // NetworkMonitor callback below notifies the core again on every network change.
-        CoreNativeManager.notifyNetworkChanged()
-        TrafficStatsManager.startServiceTracking()
+            if (!isRunning()) {
+                error("Core failed to start")
+            }
+            // Opt in to Bray-Core's mobile fast-fail timeouts for this core run. The
+            // NetworkMonitor callback below notifies the core again on every network change.
+            CoreNativeManager.notifyNetworkChanged()
+            TrafficStatsManager.startServiceTracking()
 
-        if (browserDialer != null) {
-            browserDialer!!.stop()
-            browserDialer = null
-        }
-        when (dialerMode) {
-            BrowserDialerMode.OKHTTP -> {
-                browserDialer = DialerNativeService()
-                browserDialer!!.start(service, dialerAddr)
+            if (browserDialer != null) {
+                browserDialer!!.stop()
+                browserDialer = null
+            }
+            when (dialerMode) {
+                BrowserDialerMode.OKHTTP -> {
+                    browserDialer = DialerNativeService()
+                    browserDialer!!.start(service, dialerAddr)
+                }
+
+                BrowserDialerMode.WEBVIEW -> {
+                    browserDialer = DialerWebviewService()
+                    browserDialer!!.start(service, dialerAddr)
+                }
+
+                else -> {}
             }
 
-            BrowserDialerMode.WEBVIEW -> {
-                browserDialer = DialerWebviewService()
-                browserDialer!!.start(service, dialerAddr)
+            if (!isReload && notifyStartSuccess) {
+                MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
             }
-
-            else -> {}
+            NotificationManager.startSpeedNotification()
+            LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
+        } catch (e: Exception) {
+            // A failure after startLoop must not leave a half-started native core or dialer behind.
+            if (isRunning()) {
+                try {
+                    coreController.stopLoop()
+                } catch (stopError: Exception) {
+                    LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to roll back core", stopError)
+                }
+            }
+            throw e
         }
-
-        if (!isReload && notifyStartSuccess) {
-            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
-        }
-        NotificationManager.startSpeedNotification()
-        LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
     }
 
     /**
@@ -230,41 +282,111 @@ object CoreServiceManager {
      * @return True if the core was stopped successfully, false otherwise.
      */
     fun stopCoreLoop(): Boolean {
+        // Stop accepting network/measurement work immediately; queued native cleanup runs
+        // after any already accepted lifecycle operation on the serial lane.
         connectionTestScope.coroutineContext.cancelChildren()
-        val service = getService() ?: return false
+        networkMonitor?.unregister()
+        networkMonitor = null
+
+        return try {
+            val future = submitLifecycle { stopCoreLoopLocked() }
+            stopJob = coreOpScope.launch {
+                try {
+                    future.get()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "StartCore-Manager: Stop task failed", e)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to schedule stop", e)
+            false
+        }
+    }
+
+    /** Runs only on [lifecycleExecutor]. Always releases resources even if the service ref is gone. */
+    private fun stopCoreLoopLocked(): Boolean {
+        val service = getService()
 
         TrafficStatsManager.stopServiceTracking()
         networkMonitor?.unregister()
         networkMonitor = null
-        currentVpnInterface = null
-
-        if (isRunning()) {
-            stopJob = coreOpScope.launch {
-                try {
-                    coreController.stopLoop()
-                } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to stop V2Ray loop", e)
-                }
-            }
-        }
-
-        // Close existing browser dialer
-        CoreNativeManager.reconcileBrowserDialer("")
-        if (browserDialer != null) {
-            browserDialer!!.stop()
-            browserDialer = null
-        }
-
-        MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
-        NotificationManager.cancelNotification()
 
         try {
-            service.unregisterReceiver(mMsgReceive)
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to unregister receiver", e)
-        }
+            nativeCallLock.withLock {
+                if (isRunning()) {
+                    try {
+                        coreController.stopLoop()
+                    } catch (e: Exception) {
+                        LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to stop V2Ray loop", e)
+                    }
+                }
+                stopDialerLocked()
+            }
+        } finally {
+            currentVpnInterface = null
 
+            if (service != null) {
+                MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+            }
+            NotificationManager.cancelNotification()
+
+            if (receiverRegistered && service != null) {
+                try {
+                    service.unregisterReceiver(mMsgReceive)
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to unregister receiver", e)
+                }
+            }
+            receiverRegistered = false
+        }
         return true
+    }
+
+    /** Best-effort rollback for a start or reload that threw after touching native state. */
+    private fun rollbackFailedStart(service: Service?) {
+        connectionTestScope.coroutineContext.cancelChildren()
+        TrafficStatsManager.stopServiceTracking()
+        networkMonitor?.unregister()
+        networkMonitor = null
+        try {
+            nativeCallLock.withLock {
+                if (isRunning()) {
+                    try {
+                        coreController.stopLoop()
+                    } catch (e: Exception) {
+                        LogUtil.e(AppConfig.TAG, "StartCore-Manager: Rollback stop failed", e)
+                    }
+                }
+                stopDialerLocked()
+            }
+        } finally {
+            currentVpnInterface = null
+            NotificationManager.cancelNotification()
+            if (receiverRegistered && service != null) {
+                try {
+                    service.unregisterReceiver(mMsgReceive)
+                } catch (e: Exception) {
+                    LogUtil.w(AppConfig.TAG, "StartCore-Manager: Failed to unregister receiver during rollback", e)
+                }
+            }
+            receiverRegistered = false
+        }
+    }
+
+    /** Caller holds [nativeCallLock]. */
+    private fun stopDialerLocked() {
+        CoreNativeManager.reconcileBrowserDialer("")
+        if (browserDialer != null) {
+            try {
+                browserDialer!!.stop()
+            } catch (e: Exception) {
+                LogUtil.w(AppConfig.TAG, "StartCore-Manager: Failed to stop browser dialer", e)
+            }
+            browserDialer = null
+        }
     }
 
     /**
@@ -312,7 +434,7 @@ object CoreServiceManager {
             connectivity = connectivity,
             onUnderlyingNetworksChanged = { networks -> serviceControl?.get()?.setUnderlyingNetworks(networks) },
             onHandover = { reloadCore() },
-            onNetworkChanged = { CoreNativeManager.notifyNetworkChanged() },
+            onNetworkChanged = { nativeCallLock.withLock { CoreNativeManager.notifyNetworkChanged() } },
         ).also { it.register() }
     }
 
@@ -326,25 +448,39 @@ object CoreServiceManager {
      * @return True if the core is running again.
      */
     private fun reloadCore(): Boolean {
+        return try {
+            submitLifecycle { reloadCoreLocked() }
+                .awaitLifecycleResult("reload") { false }
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to schedule reload", e)
+            false
+        }
+    }
+
+    /** Serialized on [lifecycleExecutor]; never runs concurrently with start/stop. */
+    private fun reloadCoreLocked(): Boolean {
         if (isReloading) return false
         val service = getService() ?: return false
         if (!isRunning()) return false
 
+        isReloading = true
         return try {
             val tunFd = currentVpnInterface
 
-            isReloading = true
             connectionTestScope.coroutineContext.cancelChildren()
             LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload start...")
 
-            coreController.stopLoop()
-            launchCore(service, tunFd, isReload = true)
+            nativeCallLock.withLock {
+                coreController.stopLoop()
+                launchCoreLocked(service, tunFd, isReload = true, notifyStartSuccess = true)
+            }
 
             LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload finished")
             true
         } catch (e: Exception) {
             val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
             LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to reload core: $message", e)
+            rollbackFailedStart(service)
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
             false
         } finally {
@@ -360,7 +496,12 @@ object CoreServiceManager {
         // The stats manager is gone once the core stops, querying it then reaches into freed state.
         if (!isRunning()) return emptyList()
 
-        val payload = coreController.queryAllOutboundTrafficStats()
+        // Re-check under the same lock that serializes native stop/reload. A concurrent
+        // teardown can no longer free the Go stats manager between the check and the call.
+        val payload = nativeCallLock.withLock {
+            if (!isRunning()) return@withLock null
+            coreController.queryAllOutboundTrafficStats()
+        } ?: return emptyList()
 
         val result = ArrayList<OutboundTrafficStat>()
 
@@ -401,20 +542,36 @@ object CoreServiceManager {
             var time = -1L
             var errorStr = ""
 
-            try {
-                time = coreController.measureDelay(SettingsManager.getDelayTestUrl())
+            val primary = try {
+                measureDelayLocked(useBackupUrl = false)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to measure delay", e)
                 errorStr = e.message?.substringAfter("\":").orEmpty()
+                -1L
             }
+            if (primary == null) {
+                MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_CANCEL, "", requestId)
+                return@launch
+            }
+            time = primary
             if (time == -1L) {
                 ensureActive()
-                try {
-                    time = coreController.measureDelay(SettingsManager.getDelayTestUrl(true))
+                val backup = try {
+                    measureDelayLocked(useBackupUrl = true)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to measure delay", e)
                     errorStr = e.message?.substringAfter("\":").orEmpty()
+                    -1L
                 }
+                if (backup == null) {
+                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_CANCEL, "", requestId)
+                    return@launch
+                }
+                time = backup
             }
 
             ensureActive()
@@ -463,6 +620,35 @@ object CoreServiceManager {
      */
     private fun getService(): Service? {
         return serviceControl?.get()?.getService()
+    }
+
+    /**
+     * Returns null when no live core is available. Holding [nativeCallLock] across both
+     * checks and the native call prevents teardown from freeing the core mid-measurement.
+     */
+    private fun measureDelayLocked(useBackupUrl: Boolean): Long? {
+        return nativeCallLock.withLock {
+            if (!isRunning() || isReloading) return@withLock null
+            coreController.measureDelay(SettingsManager.getDelayTestUrl(useBackupUrl))
+        }
+    }
+
+    private fun <T> submitLifecycle(block: () -> T): CompletableFuture<T> {
+        return CompletableFuture.supplyAsync(block, lifecycleExecutor)
+    }
+
+    private fun <T> CompletableFuture<T>.awaitLifecycleResult(operation: String, fallback: () -> T): T {
+        return try {
+            get()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            LogUtil.e(AppConfig.TAG, "StartCore-Manager: Interrupted waiting for $operation", e)
+            fallback()
+        } catch (e: Exception) {
+            val cause = (e as? java.util.concurrent.ExecutionException)?.cause ?: e
+            LogUtil.e(AppConfig.TAG, "StartCore-Manager: $operation failed: ${cause.message}", cause)
+            fallback()
+        }
     }
 
     /**

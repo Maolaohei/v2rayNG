@@ -13,9 +13,148 @@ import androidx.work.workDataOf
 import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.SubscriptionUpdateMessage
+import com.v2ray.ang.dto.SubscriptionUpdateResult
 import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.LogUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.TimeUnit
+
+/**
+ * Coalesces concurrent work for the same key while keeping cancellation cooperative.
+ *
+ * The leader itself executes [block], so no detached coroutine is created. Followers await the
+ * leader's [CompletableDeferred]. If the leader is cancelled, active followers re-elect a leader
+ * instead of permanently failing; when the leader completes, fails or is cancelled, the slot is
+ * released and the next caller starts fresh work.
+ */
+internal class SingleFlight<K : Any, V : Any> {
+    private class InFlight<V : Any> {
+        val result = CompletableDeferred<V>()
+    }
+
+    private val lock = Any()
+    private val inFlight = HashMap<K, InFlight<V>>()
+
+    suspend fun run(key: K, block: suspend () -> V): V {
+        while (true) {
+            val existing = synchronized(lock) { inFlight[key] }
+            if (existing != null) {
+                try {
+                    return existing.result.await()
+                } catch (cancelled: CancellationException) {
+                    // Only the waiter's own cancellation propagates directly. If the wait was
+                    // interrupted because the leader was cancelled, this active caller retries
+                    // the election and becomes the new leader.
+                    if (!currentCoroutineContext().isActive) throw cancelled
+                    synchronized(lock) {
+                        if (inFlight[key] === existing) inFlight.remove(key)
+                    }
+                    continue
+                }
+            }
+
+            val created = InFlight<V>()
+            val won = synchronized(lock) {
+                if (inFlight.containsKey(key)) {
+                    false
+                } else {
+                    inFlight[key] = created
+                    true
+                }
+            }
+            if (!won) continue
+
+            try {
+                val value = block()
+                created.result.complete(value)
+                return value
+            } catch (t: Throwable) {
+                created.result.completeExceptionally(t)
+                throw t
+            } finally {
+                synchronized(lock) {
+                    if (inFlight[key] === created) inFlight.remove(key)
+                }
+            }
+        }
+    }
+
+    internal fun inFlightCount(): Int = synchronized(lock) { inFlight.size }
+}
+
+/**
+ * Runs [transform] over [items] with at most [maxConcurrency] invocations in flight.
+ * Results keep input order. Cancellation is always rethrown so structured parents can cancel.
+ */
+internal suspend fun <T, R> mapBounded(
+    items: List<T>,
+    maxConcurrency: Int,
+    transform: suspend (T) -> R
+): List<R> {
+    if (items.isEmpty()) return emptyList()
+    require(maxConcurrency > 0) { "maxConcurrency must be positive" }
+    val permits = Semaphore(maxConcurrency)
+    return coroutineScope {
+        items.map { item ->
+            async {
+                permits.withPermit { transform(item) }
+            }
+        }.awaitAll()
+    }
+}
+
+/**
+ * Like [mapBounded], but an ordinary failure of one item is captured in its own [Result] and
+ * does not cancel the siblings. Cancellation of the caller/scope still cancels every child.
+ */
+internal suspend fun <T, R> mapBoundedCatching(
+    items: List<T>,
+    maxConcurrency: Int,
+    transform: suspend (T) -> R
+): List<Result<R>> {
+    if (items.isEmpty()) return emptyList()
+    require(maxConcurrency > 0) { "maxConcurrency must be positive" }
+    val permits = Semaphore(maxConcurrency)
+    return coroutineScope {
+        items.map { item ->
+            async {
+                permits.withPermit {
+                    try {
+                        Result.success(transform(item))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Result.failure(e)
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+}
+
+/**
+ * Process-wide single-flight for the whole subscription update pipeline (fetch, parse, write,
+ * optional tests). The blocking single-flight inside AngConfigManager.updateConfigViaSub covers
+ * callers that do not pass through here (for example subscription list refreshes).
+ */
+internal object SubscriptionUpdateCoordinator {
+    private val pipelineFlights = SingleFlight<String, SubscriptionUpdateResult>()
+
+    suspend fun runSubscriptionUpdate(
+        subId: String,
+        block: suspend () -> SubscriptionUpdateResult
+    ): SubscriptionUpdateResult = pipelineFlights.run(subId, block)
+
+    internal fun inFlightCount(): Int = pipelineFlights.inFlightCount()
+}
 
 object SubscriptionUpdater {
 
