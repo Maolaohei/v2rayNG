@@ -325,10 +325,10 @@
     <string name="title_pref_hev_tunnel_rw_timeout">Hev TUN 读写超时（秒；TCP/UDP 默认值：300/60）</string>
     <string name="title_mode_settings">模式设置</string>
     <string name="title_root_mode_enabled">启用 Root 模式 (仅限 Root 用户)</string>
-    <string name="summary_root_mode_enabled">使用 Root 权限实现底层透明代理。Root 模式不使用 Android 的 VPN 服务，而是直接处理网络流量。启用期间，常规模式、应用分流及相关 VPN 设置不会生效。</string>
+    <string name="summary_root_mode_enabled">使用 Root 权限通过 iptables 实现系统级透明代理，不使用 Android VPN 服务。分应用代理/绕过由 ROOT 脚本按 UID 生效；仅限 VPN 服务的选项保持未启用。可在首页「模式」卡片切换。</string>
     <string name="toast_root_required">此功能需要 Root 权限</string>
-    <string name="title_root_lan_sharing">与局域网 / 热点设备共享 VPN (仅限 Root 用户)</string>
-    <string name="summary_root_lan_sharing">将 Wi-Fi 热点和 USB 网络共享设备的流量通过 VPN 转发。</string>
+    <string name="title_root_lan_sharing">与局域网 / 热点设备共享代理 (ROOT 或 VPN)</string>
+    <string name="summary_root_lan_sharing">ROOT 模式通过 ROOT 隧道转发 Wi-Fi 热点和 USB 共享设备的流量；VPN 模式使用 root 辅助程序共享 VPN。需要 su，仅代理模式不可用。</string>
 
     <string name="title_logcat" translatable="false">Logcat</string>
     <string name="logcat_copy">复制</string>
@@ -601,6 +601,8 @@
     <string name="home_mode_proxy">仅代理</string>
     <string name="home_mode_root">ROOT</string>
     <string name="home_mode_switch_restart">切换模式会短暂断开几秒后自动重连</string>
+    <string name="home_mode_checking_root">正在验证 ROOT 权限…</string>
+    <string name="home_mode_waiting_vpn">等待 VPN 授权…</string>
     <string name="home_mode_vpn">VPN</string>
     <string name="home_more_tools">工具</string>
     <string name="home_nav_home">首页</string>
@@ -653,6 +655,7 @@
     <string name="summary_pref_privilege_ports_status_no_root">关闭（无 Root）</string>
     <string name="summary_pref_privilege_ports_status_off">关闭</string>
     <string name="summary_pref_privilege_ports_status_on">已开启（%1$d 个 UID）</string>
+    <string name="summary_pref_privilege_ports_status_pending">已开启（等待同步规则）</string>
     <string name="summary_pref_privilege_self_test">检测本进程的 Java API 隐藏效果（会先同步设置）</string>
     <string name="summary_pref_privilege_self_test_copy">复制</string>
     <string name="summary_pref_privilege_self_test_error">自检失败：%1$s</string>
@@ -766,4 +769,57 @@
     <string name="toast_root_mode_unavailable">无 Root 权限。请授权 su，或改用 VPN / 仅代理</string>
     <string name="title_settings_tools_core">维护</string>
     <string name="xposed_description">v2rayNG 的 VPN 检测加固（LSPosed）</string>
+
+    <!-- 更多页：分组导航 -->
+    <string name="more_section_connection">连接与网络</string>
+    <string name="more_section_appearance">外观</string>
+    <string name="more_section_advanced">高级</string>
+    <string name="more_section_data">数据与维护</string>
+    <string name="more_app_routing">应用分流</string>
+    <string name="more_app_routing_desc">按应用选择代理范围</string>
+    <string name="more_network_tunnel">网络与隧道</string>
+    <string name="more_network_tunnel_desc">VPN、核心、DNS、代理协议与 ROOT</string>
+    <string name="more_appearance">外观与界面</string>
+    <string name="more_appearance_desc">主题、动态取色、语言与列表布局</string>
+    <string name="more_hide">隐藏与防检测</string>
+    <string name="more_hide_desc">LSP 隐藏、本机端口拦截与模块状态</string>
+    <string name="more_advanced_settings">高级设置</string>
+    <string name="more_advanced_settings_desc">自启、测速、确认提示与系统 VPN 设置</string>
+    <string name="more_backup">备份与还原</string>
+    <string name="more_backup_desc">导出或恢复应用配置</string>
+    <string name="more_maintenance">维护工具</string>
+    <string name="more_maintenance_desc">运行日志、用户资源与检查更新</string>
+    <string name="more_about">关于</string>
+    <string name="more_about_desc">版本、项目与开源信息</string>
+    <string name="more_network_hub_desc">选择要调整的隧道、核心或协议参数</string>
+    <string name="more_page_vpn_tunnel">VPN 与隧道参数</string>
+    <string name="more_page_vpn_tunnel_desc">VPN DNS、接口、MTU 与 TUN 引擎</string>
+    <string name="more_page_core_dns">核心、DNS 与本地代理</string>
+    <string name="more_page_core_dns_desc">流量处理、DNS、路由与本地 SOCKS</string>
+    <string name="more_page_proxy_protocol">代理协议</string>
+    <string name="more_page_proxy_protocol_desc">Mux、分片与 Observatory 调度</string>
+    <string name="more_page_root">ROOT 选项与状态</string>
+    <string name="more_page_root_desc">局域网共享、su 状态与 ROOT 说明</string>
+    <string name="more_maintenance_hub_desc">选择要打开的维护工具</string>
+    <string name="more_section_display">显示与布局</string>
+    <string name="more_section_language_theme">语言与主题</string>
+    <string name="more_section_vpn_dns">VPN DNS 与接口</string>
+    <string name="more_section_traffic">流量处理</string>
+    <string name="more_section_tun_engine">TUN 引擎</string>
+    <string name="more_section_dns">DNS</string>
+    <string name="more_section_local_proxy">本地代理</string>
+    <string name="more_section_logging">日志</string>
+    <string name="more_section_root_status">ROOT</string>
+    <string name="root_page_current_mode_summary">当前模式：%1$s。可在首页的「模式」卡片中切换。</string>
+    <string name="root_status_label">su 权限</string>
+    <string name="root_status_verified">已授权</string>
+    <string name="root_status_not_verified">尚未确认 —— 启动或切换到 ROOT 时会重新验证</string>
+    <string name="root_status_denied">未授权或不可用</string>
+    <string name="root_status_not_required">仅代理模式无需 su</string>
+    <string name="root_lan_proxy_only_unavailable">仅 VPN 和 ROOT 模式支持局域网共享；仅代理模式使用本地代理端口。</string>
+    <string name="more_open_root_options">ROOT 选项</string>
+    <string name="root_page_lan_sharing_summary">将 ROOT 隧道共享给局域网与热点设备，需要 su；仅在 ROOT 或 VPN 模式下可用。</string>
+    <string name="routing_settings_section_general">常规</string>
+    <string name="routing_settings_section_rules_count">规则 · %1$d</string>
+    <string name="routing_settings_section_empty">还没有路由规则，点击上方 + 添加。</string>
 </resources>

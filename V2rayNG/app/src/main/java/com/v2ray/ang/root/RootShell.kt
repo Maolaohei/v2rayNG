@@ -18,15 +18,27 @@ object RootShell {
         val success: Boolean get() = code == 0
     }
 
-    /** Write [script] to `<filesDir>/root/<name>` and run it as root. */
+    /**
+     * Materialize [script] under a unique private filename, run it as root, then remove it.
+     * Unique files prevent one caller from truncating or replacing a script that another
+     * caller is still executing. Callers remain responsible for serializing conflicting
+     * kernel state changes (for example iptables chains).
+     */
     fun runScript(context: Context, name: String, script: String): Result {
         val dir = File(context.filesDir, AppConfig.ROOT_RUNTIME_DIR).apply { mkdirs() }
-        val file = File(dir, name).apply {
+        val safeName = name.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifEmpty { "root" }
+        val prefix = "$safeName.".padEnd(3, '_')
+        val file = File.createTempFile(prefix, ".sh", dir).apply {
             writeText(script)
+            setReadable(true, true)
             setExecutable(true, false)
         }
         val safePath = file.absolutePath.replace("'", "'\\''")
-        return exec("sh '$safePath'")
+        return try {
+            exec("sh '$safePath'; rc=\$?; rm -f '$safePath'; exit \$rc")
+        } finally {
+            file.delete()
+        }
     }
 
     private fun exec(command: String, timeoutSeconds: Long = 30): Result {

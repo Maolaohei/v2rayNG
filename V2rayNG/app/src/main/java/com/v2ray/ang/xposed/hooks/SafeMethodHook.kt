@@ -18,36 +18,55 @@ abstract class SafeMethodHook(private val source: String) {
 
     fun interceptModern(chain: XposedInterface.Chain): Any? {
         val param = ModernParam(chain)
+        var proceedAttempted = false
+        var proceedSucceeded = false
+
         try {
             beforeHook(param)
-            if (!param.returnEarly) {
-                try {
-                    param.result = if (param.argsOverride != null) {
-                        chain.proceed(param.argsOverride!!)
-                    } else {
-                        chain.proceed()
-                    }
-                    // proceed() assignment flips returnEarly; clear so afterHook is free to override.
-                    param.returnEarly = false
-                } catch (t: Throwable) {
-                    param.throwable = t
-                    param.returnEarly = false
-                }
-            }
-            try {
-                afterHook(param)
-            } catch (e: Throwable) {
-                val n = failCount.incrementAndGet()
-                HookErrorStore.e(source, "afterHook error #$n (kept original/proceed result)", e)
-                // Never permanently disable: one bad call must not kill hide forever.
-            }
-            param.throwable?.let { throw it }
-            return param.result
         } catch (e: Throwable) {
             val n = failCount.incrementAndGet()
-            HookErrorStore.e(source, "intercept error #$n, fall through to original", e)
-            return chain.proceed()
+            recordError("beforeHook error #$n, fall through to original", e)
+            // beforeHook failed before this interceptor ran the chain: fall back once.
+            // Never reached again after a proceed attempt, and never replayed by outer catches.
+            check(!proceedAttempted) { "beforeHook failed after proceed was attempted" }
+            proceedAttempted = true
+            val originalResult = chain.proceed()
+            proceedSucceeded = true
+            return originalResult
         }
+
+        if (!param.returnEarly && !proceedAttempted) {
+            proceedAttempted = true
+            try {
+                val value = if (param.argsOverride != null) {
+                    chain.proceed(param.argsOverride!!)
+                } else {
+                    chain.proceed()
+                }
+                proceedSucceeded = true
+                // Proceed result is final for now; clear returnEarly so afterHook can override.
+                param.setProceedResult(value)
+            } catch (t: Throwable) {
+                // Keep the original thrown instance for afterHook/final propagation; never replay.
+                param.setProceedThrowable(t)
+            }
+        }
+
+        val resultBeforeAfter = param.result
+        val throwableBeforeAfter = param.throwable
+        val returnEarlyBeforeAfter = param.returnEarly
+        try {
+            afterHook(param)
+        } catch (e: Throwable) {
+            val n = failCount.incrementAndGet()
+            val kept = if (proceedSucceeded) "proceed result" else "original result/exception"
+            recordError("afterHook error #$n (kept $kept)", e)
+            // Preserve the result/original exception and discard partial afterHook mutations.
+            param.restoreState(resultBeforeAfter, throwableBeforeAfter, returnEarlyBeforeAfter)
+        }
+        // Re-throw outside all catches so the original failure is propagated, never replayed.
+        param.throwable?.let { throw it }
+        return param.result
     }
 
     fun classicBefore(raw: Any) {
@@ -55,7 +74,7 @@ abstract class SafeMethodHook(private val source: String) {
             beforeHook(ClassicReflectParam(raw))
         } catch (e: Throwable) {
             val n = failCount.incrementAndGet()
-            HookErrorStore.e(source, "classic beforeHook error #$n", e)
+            recordError("classic beforeHook error #$n", e)
         }
     }
 
@@ -64,7 +83,15 @@ abstract class SafeMethodHook(private val source: String) {
             afterHook(ClassicReflectParam(raw))
         } catch (e: Throwable) {
             val n = failCount.incrementAndGet()
-            HookErrorStore.e(source, "classic afterHook error #$n", e)
+            recordError("classic afterHook error #$n", e)
+        }
+    }
+
+    private fun recordError(message: String, e: Throwable) {
+        try {
+            HookErrorStore.e(source, message, e)
+        } catch (_: Throwable) {
+            // Error reporting must never change hook control flow or replay proceed.
         }
     }
 
@@ -115,6 +142,23 @@ abstract class SafeMethodHook(private val source: String) {
         override fun setArg(index: Int, value: Any?) {
             mutableArgs[index] = value
             argsOverride = mutableArgs
+        }
+
+        fun setProceedResult(value: Any?) {
+            resultValue = value
+            throwableValue = null
+            returnEarly = false
+        }
+
+        fun setProceedThrowable(t: Throwable) {
+            throwableValue = t
+            returnEarly = false
+        }
+
+        fun restoreState(result: Any?, throwable: Throwable?, returnEarly: Boolean) {
+            resultValue = result
+            throwableValue = throwable
+            this.returnEarly = returnEarly
         }
     }
 

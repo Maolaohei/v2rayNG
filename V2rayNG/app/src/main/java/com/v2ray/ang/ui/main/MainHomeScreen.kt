@@ -1,7 +1,8 @@
 package com.v2ray.ang.ui.main
 
-import androidx.compose.foundation.background
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,15 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,25 +38,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
+import com.v2ray.ang.core.LauncherManager
+import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.extension.toTrafficString
-import com.v2ray.ang.extension.toast
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.TrafficStatsManager
-import com.v2ray.ang.core.LauncherManager
+import com.v2ray.ang.ui.compose.AppCard
+import com.v2ray.ang.ui.compose.AppPageHorizontalPadding
+import com.v2ray.ang.ui.compose.AppSectionLabel
+import com.v2ray.ang.ui.compose.appPageBackground
 import com.v2ray.ang.ui.compose.extendedColors
 
 /**
- * Home connection page (fork layout re-created in Compose).
- * All state/logic comes from upstream MainViewModel/MainAction — no fork logic ported.
+ * Home connection page. All connection state comes from MainViewModel/MainActivity;
+ * this screen only renders it and forwards intents.
  */
 @Composable
 fun MainHomeScreen(
@@ -61,43 +70,35 @@ fun MainHomeScreen(
     isTesting: Boolean,
     statusText: String,
     selectedGuid: String?,
+    runMode: RunMode,
+    isSwitchingMode: Boolean,
+    pendingRunMode: RunMode?,
+    startError: String?,
     onAction: (MainAction) -> Unit,
     onOpenSubscriptions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Selected node remarks
     var nodeRemarks by remember { mutableStateOf("") }
     LaunchedEffect(selectedGuid) {
         nodeRemarks = selectedGuid?.let { MmkvManager.decodeServerConfig(it)?.remarks.orEmpty() } ?: ""
     }
 
-    val context = LocalContext.current
-
-    // Prewarm root cache off the main thread so the first toggle start never spawns `su` on UI.
+    // Prewarm the root probe off the main thread so the first start never spawns su on UI.
     LaunchedEffect(Unit) {
         LauncherManager.prewarmRootCache()
     }
 
-    // Cached latency from last test
+    // Cached latency and region from the last delay test.
     var latencyMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(selectedGuid) {
         latencyMs = selectedGuid?.let {
             MmkvManager.decodeServerAffiliationInfo(it)?.testDelayMillis?.takeIf { d -> d >= 0L }
         }
     }
+    val regionText = remember(statusText) { parseRegionFromContent(statusText) }
+    val detailText = remember(statusText) { parseStatusDetail(statusText) }
 
-    // Region from test result content "(CC) x.x.x.x" (fork logic; upstream
-    // CoreServiceManager appends "(country) ip" to the delay result)
-    val regionText = remember(statusText) {
-        parseRegionFromContent(statusText)
-    }
-
-    // Status detail line: latency + masked IP (no full IP exposure)
-    val detailText = remember(statusText) {
-        parseStatusDetail(statusText)
-    }
-
-    // 24h traffic (fork TrafficStatsManager, single polling owner)
+    // 24h traffic (single polling owner in TrafficStatsManager).
     var dayTraffic by remember { mutableLongStateOf(0L) }
     DisposableEffect(Unit) {
         val listener: (Long) -> Unit = { dayTraffic = it }
@@ -107,177 +108,193 @@ fun MainHomeScreen(
 
     val ext = extendedColors()
     val statusColor by animateColorAsState(
-        targetValue = when {
-            isRunning -> ext.running
-            else -> MaterialTheme.colorScheme.outline
-        },
+        targetValue = if (isRunning) ext.running else MaterialTheme.colorScheme.outline,
         label = "statusColor"
     )
-    val statusTitle = when {
-        isRunning -> stringResource(R.string.home_status_running)
-        else -> stringResource(R.string.home_status_stopped)
-    }
+    val statusTitle = stringResource(
+        if (isRunning) R.string.home_status_running else R.string.home_status_stopped
+    )
     val switchCaption = when {
         isRunning -> statusText.ifBlank { stringResource(R.string.home_status_running) }
         else -> stringResource(R.string.home_status_stopped)
     }
-
-    // Run mode (Proxy / VPN only; ROOT stays available via settings, not on home)
-    var prefMode by remember {
-        mutableStateOf(MmkvManager.decodeSettingsString(AppConfig.PREF_MODE, AppConfig.VPN) ?: AppConfig.VPN)
-    }
-    val currentMode = if (prefMode == AppConfig.MODE_PROXY_ONLY) AppConfig.MODE_PROXY_ONLY else AppConfig.VPN
-    val modeHint = when (currentMode) {
-        AppConfig.MODE_PROXY_ONLY -> stringResource(R.string.home_mode_hint_proxy)
-        else -> stringResource(R.string.home_mode_hint_vpn)
-    }
-    fun switchMode(next: String) {
-        val changed = when (next) {
-            AppConfig.MODE_PROXY_ONLY -> {
-                val was = prefMode
-                MmkvManager.encodeSettings(AppConfig.PREF_ROOT_MODE_ENABLE, false)
-                if (was != AppConfig.MODE_PROXY_ONLY) {
-                    MmkvManager.encodeSettings(AppConfig.PREF_MODE, AppConfig.MODE_PROXY_ONLY)
-                }
-                was != AppConfig.MODE_PROXY_ONLY
-            }
-            AppConfig.VPN -> {
-                val was = prefMode
-                MmkvManager.encodeSettings(AppConfig.PREF_ROOT_MODE_ENABLE, false)
-                if (was != AppConfig.VPN) {
-                    MmkvManager.encodeSettings(AppConfig.PREF_MODE, AppConfig.VPN)
-                }
-                was != AppConfig.VPN
-            }
-            else -> false
+    val modeHint = stringResource(
+        when (runMode) {
+            RunMode.ROOT -> R.string.home_mode_hint_root
+            RunMode.VPN -> R.string.home_mode_hint_vpn
+            RunMode.PROXY_ONLY -> R.string.home_mode_hint_proxy
         }
-        prefMode = MmkvManager.decodeSettingsString(AppConfig.PREF_MODE, AppConfig.VPN) ?: AppConfig.VPN
-        if (changed && isRunning) {
-            context.toast(R.string.home_mode_switch_restart)
-            onAction(MainAction.RestartService)
+    )
+    val modeTitle = stringResource(
+        when (runMode) {
+            RunMode.ROOT -> R.string.home_mode_root
+            RunMode.VPN -> R.string.home_mode_vpn
+            RunMode.PROXY_ONLY -> R.string.home_mode_proxy
         }
-    }
-
-    fun onModeClick(next: String) {
-        switchMode(next)
+    )
+    val switchingText = when {
+        !isSwitchingMode -> null
+        pendingRunMode == RunMode.ROOT -> stringResource(R.string.home_mode_checking_root)
+        else -> stringResource(R.string.home_mode_waiting_vpn)
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainer) // fork: gray page bg
+            .appPageBackground()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
     ) {
-        Spacer(Modifier.height(16.dp))
+        AppSectionLabel(R.string.home_connection_status)
 
-        // ---- Connection status header ----
-        Text(
-            text = statusTitle,
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.Bold,
-            color = statusColor
-        )
-        if (detailText.isNotEmpty()) {
-            Text(
-                text = detailText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = if (isTesting) {
-                stringResource(R.string.home_status_checking)
-            } else if (isRunning) {
-                stringResource(R.string.home_tap_to_test)
-            } else {
-                stringResource(R.string.home_start_first)
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.clickable(enabled = isRunning) { onAction(MainAction.TestCurrentServer) }
-        )
-
-        Spacer(Modifier.height(20.dp))
-
-        // ---- VPN switch card ----
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(statusColor, CircleShape)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.home_mode_vpn),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = switchCaption,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.semantics {
-                            contentDescription = switchCaption
+        // ---- Connection hero card ----
+        AppCard(modifier = Modifier.padding(horizontal = AppPageHorizontalPadding)) {
+            Column(Modifier.padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(statusColor.copy(alpha = 0.14f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .background(statusColor, CircleShape),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = statusTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (detailText.isNotEmpty()) {
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = if (isTesting) {
+                        stringResource(R.string.home_status_checking)
+                    } else if (isRunning) {
+                        stringResource(R.string.home_tap_to_test)
+                    } else {
+                        stringResource(R.string.home_start_first)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isRunning || isTesting) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.clickable(
+                        enabled = isRunning && !isTesting,
+                    ) { onAction(MainAction.TestCurrentServer) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 14.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = modeTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = switchCaption,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics {
+                                contentDescription = switchCaption
+                            },
+                        )
+                    }
+                    Switch(
+                        checked = isRunning,
+                        enabled = selectedGuid != null && !isSwitchingMode,
+                        onCheckedChange = { onAction(MainAction.ToggleService) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
+                            checkedTrackColor = MaterialTheme.colorScheme.secondary,
+                        ),
                     )
                 }
-                Switch(
-                    checked = isRunning,
-                    enabled = selectedGuid != null,
-                    onCheckedChange = { onAction(MainAction.ToggleService) }
-                )
             }
         }
-        Spacer(Modifier.height(6.dp))
         Text(
             text = stringResource(
                 if (isRunning) R.string.home_switch_footer_running else R.string.home_switch_footer
             ),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = AppPageHorizontalPadding, vertical = 8.dp),
         )
 
-        Spacer(Modifier.height(20.dp))
+        if (!startError.isNullOrBlank()) {
+            AppCard(
+                modifier = Modifier.padding(horizontal = AppPageHorizontalPadding, vertical = 4.dp),
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.home_error_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = startError,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onAction(MainAction.DismissStartError) }) {
+                            Text(stringResource(R.string.home_error_dismiss))
+                        }
+                        TextButton(onClick = { onAction(MainAction.RetryServiceStart) }) {
+                            Text(stringResource(R.string.home_error_retry))
+                        }
+                    }
+                }
+            }
+        }
 
         // ---- Status metrics ----
-        Text(
-            text = stringResource(R.string.home_section_status),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
+        AppSectionLabel(R.string.home_section_status)
+        AppCard(modifier = Modifier.padding(horizontal = AppPageHorizontalPadding)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .padding(horizontal = 8.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 HomeMetric(
                     label = stringResource(R.string.home_metric_region),
                     value = regionText ?: stringResource(R.string.home_metric_region_unknown),
-                    valueColor = MaterialTheme.colorScheme.onSurface
+                    valueColor = MaterialTheme.colorScheme.onSurface,
                 )
                 VerticalDivider(
                     modifier = Modifier.height(40.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 )
                 HomeMetric(
                     label = stringResource(R.string.home_metric_latency),
@@ -288,122 +305,115 @@ fun MainHomeScreen(
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    },
                 )
                 VerticalDivider(
                     modifier = Modifier.height(40.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                 )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.home_traffic_24h),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = dayTraffic.toTrafficString(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                HomeMetric(
+                    label = stringResource(R.string.home_traffic_24h),
+                    value = dayTraffic.toTrafficString(),
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-
         // ---- Run mode ----
-        Text(
-            text = stringResource(R.string.home_mode_label),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
+        AppSectionLabel(R.string.home_mode_label)
+        AppCard(modifier = Modifier.padding(horizontal = AppPageHorizontalPadding)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ModeButton(
-                    label = stringResource(R.string.home_mode_proxy),
-                    selected = currentMode == AppConfig.MODE_PROXY_ONLY,
-                    onClick = { onModeClick(AppConfig.MODE_PROXY_ONLY) },
-                    modifier = Modifier.weight(1f)
+                    label = stringResource(R.string.home_mode_root),
+                    selected = runMode == RunMode.ROOT,
+                    enabled = !isSwitchingMode,
+                    onClick = { onAction(MainAction.SelectRunMode(RunMode.ROOT)) },
+                    modifier = Modifier.weight(1f),
                 )
                 ModeButton(
                     label = stringResource(R.string.home_mode_vpn),
-                    selected = currentMode == AppConfig.VPN,
-                    onClick = { onModeClick(AppConfig.VPN) },
-                    modifier = Modifier.weight(1f)
+                    selected = runMode == RunMode.VPN,
+                    enabled = !isSwitchingMode,
+                    onClick = { onAction(MainAction.SelectRunMode(RunMode.VPN)) },
+                    modifier = Modifier.weight(1f),
+                )
+                ModeButton(
+                    label = stringResource(R.string.home_mode_proxy),
+                    selected = runMode == RunMode.PROXY_ONLY,
+                    enabled = !isSwitchingMode,
+                    onClick = { onAction(MainAction.SelectRunMode(RunMode.PROXY_ONLY)) },
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = modeHint,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(Modifier.height(20.dp))
+        Row(
+            modifier = Modifier.padding(horizontal = AppPageHorizontalPadding, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (switchingText != null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = switchingText ?: modeHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         // ---- Current node ----
-        Text(
-            text = stringResource(R.string.home_section_node),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenSubscriptions),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        AppSectionLabel(R.string.home_section_node)
+        AppCard(
+            modifier = Modifier.padding(horizontal = AppPageHorizontalPadding),
+            onClick = onOpenSubscriptions,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.home_current_node),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = nodeRemarks.ifBlank { stringResource(R.string.home_select_node_hint) },
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(R.string.home_goto_subscription_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.home_change_node),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
                     text = "›",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -417,14 +427,14 @@ private fun HomeMetric(label: String, value: String, valueColor: Color) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = valueColor
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
         )
     }
 }
@@ -433,34 +443,50 @@ private fun HomeMetric(label: String, value: String, valueColor: Color) {
 private fun ModeButton(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier,
-        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-        ),
-        border = if (selected) {
-            androidx.compose.foundation.BorderStroke(0.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            androidx.compose.material3.ButtonDefaults.outlinedButtonBorder
-        }
-    ) {
-        Text(text = label)
+    val shape = RoundedCornerShape(12.dp)
+    val background = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
     }
-}
-
-private fun formatBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format("%.0f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format("%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format("%.2f GB", gb)
+    val foreground = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val outline = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+    }
+    Box(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
+            .clip(shape)
+            .background(background)
+            .border(1.dp, outline, shape)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Extracts "(CC) x.x.x.x" country code from delay-test result content (fork logic). */

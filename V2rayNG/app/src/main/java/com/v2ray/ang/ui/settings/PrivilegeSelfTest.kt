@@ -28,7 +28,9 @@ import com.v2ray.ang.xposed.PrivilegePortsManager
 import com.v2ray.ang.xposed.PrivilegeSettingsClient
 import com.v2ray.ang.xposed.VpnDetectionTest
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,6 +82,7 @@ fun buildPrivilegeSelfTestUi(
     probeBefore: PrivilegeSettingsClient.Probe,
     probeAfter: PrivilegeSettingsClient.Probe,
     syncOk: Boolean,
+    portsStatus: PrivilegePortsManager.Status,
 ): PrivilegeSelfTestUi {
     fun getString(id: Int, vararg args: Any): String = context.getString(id, *args)
     val yes = getString(R.string.summary_pref_privilege_self_test_yes)
@@ -189,10 +192,10 @@ fun buildPrivilegeSelfTestUi(
         meaningCore + "\n" + getString(R.string.summary_pref_privilege_self_test_note)
     }
 
-    val portsStatus = PrivilegePortsManager.status(context)
     val portsText = when {
         !portsStatus.enabledPref -> getString(R.string.summary_pref_privilege_ports_status_off)
         !portsStatus.root -> getString(R.string.summary_pref_privilege_ports_status_no_root)
+        portsStatus.detail == "pending" -> getString(R.string.summary_pref_privilege_ports_status_pending)
         else -> getString(R.string.summary_pref_privilege_ports_status_on, portsStatus.appliedUids)
     }
 
@@ -304,41 +307,31 @@ fun runPrivilegeSelfTest(
     onResult: (PrivilegeSelfTestUi?, String?) -> Unit,
 ) {
     scope.launch {
-        var ui: PrivilegeSelfTestUi? = null
-        var errorMessage: String? = null
         try {
             // Probe-before is for diagnostics only. Apply settings first so hide
             // is active before the fingerprint scan (previous order could false-fail).
-            val probeBefore = withContext(Dispatchers.IO) {
-                PrivilegeSettingsClient.refresh()
+            val ui = withContext(Dispatchers.IO) {
+                val probeBefore = PrivilegeSettingsClient.refresh()
+                val syncOk = PrivilegeSettingsClient.sync()
+                // Cancellable settle after privilege settings sync.
+                delay(350)
+                val detection = VpnDetectionTest.runDetection(context)
+                val probeAfter = PrivilegeSettingsClient.refresh()
+                buildPrivilegeSelfTestUi(
+                    context = context,
+                    detection = detection,
+                    probeBefore = probeBefore,
+                    probeAfter = probeAfter,
+                    syncOk = syncOk,
+                    portsStatus = PrivilegePortsManager.status(context),
+                )
             }
-            val syncOk = withContext(Dispatchers.IO) {
-                PrivilegeSettingsClient.sync()
-            }
-            // Brief settle after privilege settings sync.
-            withContext(Dispatchers.IO) {
-                try {
-                    Thread.sleep(350)
-                } catch (_: Throwable) {
-                }
-            }
-            val detection = withContext(Dispatchers.IO) {
-                VpnDetectionTest.runDetection(context)
-            }
-            val probeAfter = withContext(Dispatchers.IO) {
-                PrivilegeSettingsClient.refresh()
-            }
-            ui = buildPrivilegeSelfTestUi(
-                context = context,
-                detection = detection,
-                probeBefore = probeBefore,
-                probeAfter = probeAfter,
-                syncOk = syncOk,
-            )
+            onResult(ui, null)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: e.javaClass.simpleName
+            onResult(null, e.message ?: e.javaClass.simpleName)
         }
-        onResult(ui, errorMessage)
     }
 }
 

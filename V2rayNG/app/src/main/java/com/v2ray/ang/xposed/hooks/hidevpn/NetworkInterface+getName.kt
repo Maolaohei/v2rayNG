@@ -40,26 +40,11 @@ class HookNetworkInterfaceGetName(private val classLoader: ClassLoader) : XHook 
     private val jniHooked = AtomicBoolean(false)
 
     override fun injectHook() {
-        // IMPORTANT:
-        // This module loads in system_server. NetworkInterface.getName/getDisplayName are
-        // local methods; there is no reliable per-app Binder UID here. Masking them
-        // rewrites what system_server itself sees when managing VpnService (stop/start,
-        // route cleanup) and causes stuck VPN OFF + broken connectivity.
-        // Target-app name scrubbing must stay in ConnectivityService/LinkProperties hooks
-        // (per calling uid), not global NetworkInterface presentation rewrites.
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                hookJniGetNameApi33Plus()
-            } else {
-                hookJniGetNameLegacy()
-            }
-            jniHooked.set(true)
-        } catch (e: Throwable) {
-            HookErrorStore.e(SOURCE, "jniGetName hook failed, will retry via loadClass: ${e.message}", e)
-            hookClassLoaderForVpn()
-        }
-        // Do NOT install public getName/getDisplayName mask in system_server.
-        HookErrorStore.i(SOURCE, "NetworkInterface public name mask disabled (unsafe in system_server)")
+        // Global NetworkInterface/jniGetName hooks were retired because they cannot be
+        // scoped per calling UID and broke VpnService networking in system_server. The
+        // former hook was a no-op that still intercepted every getName call, so do not
+        // install it (or the ClassLoader retry hook) at all.
+        HookErrorStore.i(SOURCE, "NetworkInterface hooks disabled (per-UID sanitizers handle naming)")
     }
 
     private fun hookJniGetNameApi33Plus() {

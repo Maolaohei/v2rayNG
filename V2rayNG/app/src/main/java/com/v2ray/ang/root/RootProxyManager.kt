@@ -13,6 +13,8 @@ import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.PackageUidResolver
 import com.v2ray.ang.util.Utils
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Installs and removes the iptables / ip-rule routing that pushes system-wide traffic
@@ -28,6 +30,11 @@ import java.io.File
  * the device's connectivity.
  */
 object RootProxyManager {
+
+    // Setup and teardown spawn su/iptables and share one set of chains, tun device and
+    // pid files. A root-mode transition and VPN LAN sharing teardown can arrive from
+    // different service callbacks, so serialize every mutation of that global state.
+    private val operationLock = ReentrantLock()
 
     private const val CHAIN = AppConfig.ROOT_IPTABLES_CHAIN
     private const val TUN = AppConfig.ROOT_TUN_NAME
@@ -48,7 +55,9 @@ object RootProxyManager {
         "::1/128", "fe80::/10", "fc00::/7", "ff00::/8"
     )
 
-    fun start(context: Context): Boolean {
+    fun start(context: Context): Boolean = operationLock.withLock { startLocked(context) }
+
+    private fun startLocked(context: Context): Boolean {
         teardown(context)
         val script = buildTun2socksSetup(context) ?: return false
         val result = RootShell.runScript(context, "setup_rules.sh", script)
@@ -66,7 +75,9 @@ object RootProxyManager {
      * and forwards tethered clients into it, WITHOUT capturing the device's own traffic
      * (that keeps flowing through the VpnService). Requires root.
      */
-    fun startClientSharing(context: Context): Boolean {
+    fun startClientSharing(context: Context): Boolean = operationLock.withLock { startClientSharingLocked(context) }
+
+    private fun startClientSharingLocked(context: Context): Boolean {
         teardown(context)
         val script = buildTun2socksSetup(context, captureDeviceTraffic = false, forceLanShare = true)
             ?: return false
@@ -81,7 +92,7 @@ object RootProxyManager {
     }
 
     /** Remove all rules and stop helper processes. Safe to call repeatedly. */
-    fun stop(context: Context) {
+    fun stop(context: Context) = operationLock.withLock {
         teardown(context)
         LogUtil.i(AppConfig.TAG, "RootProxyManager: rules removed")
     }
@@ -148,7 +159,9 @@ object RootProxyManager {
             // Protect the core (this app process) from the Android low-memory killer.
             // system_server keeps recomputing oom_score_adj for app processes, so a single
             // write would be reverted — re-pin it from a small root loop instead.
-            appendLine("nohup sh -c 'while true; do echo ${AppConfig.ROOT_OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null; sleep 5; done' >/dev/null 2>&1 &")
+            // Exit as soon as the app process is gone (or the kernel rejects the write) so a
+            // dead session never leaves an immortal wakeup loop behind.
+            appendLine("nohup sh -c 'while [ -d /proc/$corePid ]; do echo ${AppConfig.ROOT_OOM_SCORE} > /proc/$corePid/oom_score_adj 2>/dev/null || break; sleep 5; done' >/dev/null 2>&1 &")
             appendLine("echo \$! > '$oomGuardPid'")
             // tun device node
             appendLine("if [ ! -e /dev/net/tun ]; then mkdir -p /dev/net; mknod /dev/net/tun c 10 200; chmod 666 /dev/net/tun; fi")

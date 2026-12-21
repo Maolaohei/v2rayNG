@@ -1,6 +1,7 @@
 package com.v2ray.ang.ui.main
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +30,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,12 +66,9 @@ import com.v2ray.ang.dto.entities.SubscriptionUsageInfo
 import com.v2ray.ang.extension.isComplexType
 import com.v2ray.ang.extension.nullIfBlank
 import com.v2ray.ang.handler.AngConfigManager
-import com.v2ray.ang.ui.compose.ItemDivider
 import com.v2ray.ang.ui.compose.ReorderableGridItem
 import com.v2ray.ang.ui.compose.ReorderableListItem
-import com.v2ray.ang.ui.compose.colorConfigType
-import com.v2ray.ang.ui.compose.colorPing
-import com.v2ray.ang.ui.compose.colorPingRed
+import com.v2ray.ang.ui.compose.extendedColors
 import com.v2ray.ang.ui.compose.verticalScrollbar
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
@@ -168,6 +168,7 @@ private fun ServerListPage(
 ) {
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+    val layoutDirection = LocalLayoutDirection.current
     if (doubleColumnDisplay) {
         val reorderableGridState = if (canReorder) {
             rememberReorderableLazyGridState(gridState) { from, to ->
@@ -183,9 +184,27 @@ private fun ServerListPage(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScrollbar(gridState),
-            contentPadding = contentPadding
+            contentPadding = PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection) + 16.dp,
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection) + 16.dp,
+                bottom = contentPadding.calculateBottomPadding(),
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(items = servers, key = { _, item -> item.guid }) { _, serverCache ->
+                val selected = serverCache.guid == selectedGuid
+                val cardColor = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                }
+                val cardBorder = if (selected) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                } else {
+                    null
+                }
                 val content: @Composable () -> Unit = {
                     ServerItemColumn(
                         serverCache = serverCache,
@@ -206,11 +225,19 @@ private fun ServerListPage(
                     ) { isDragging ->
                         ReorderableGridItem(
                             scope = this,
-                            isDragging = isDragging
+                            isDragging = isDragging,
+                            shape = MaterialTheme.shapes.large,
+                            containerColor = cardColor,
+                            border = cardBorder,
                         ) { content() }
                     }
                 } else {
-                    content()
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = cardColor,
+                        border = cardBorder,
+                    ) { content() }
                 }
             }
         }
@@ -231,6 +258,18 @@ private fun ServerListPage(
             contentPadding = contentPadding
         ) {
             itemsIndexed(items = servers, key = { _, item -> item.guid }) { _, serverCache ->
+                val selected = serverCache.guid == selectedGuid
+                val cardColor = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                }
+                val cardBorder = if (selected) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                } else {
+                    null
+                }
+                val cardModifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 if (canReorder && reorderableState != null) {
                     ReorderableItem(
                         reorderableState,
@@ -238,7 +277,11 @@ private fun ServerListPage(
                     ) { isDragging ->
                         ReorderableListItem(
                             scope = this,
-                            isDragging = isDragging
+                            isDragging = isDragging,
+                            modifier = cardModifier,
+                            shape = MaterialTheme.shapes.large,
+                            containerColor = cardColor,
+                            border = cardBorder,
                         ) {
                             ServerItemRow(
                                 serverCache = serverCache,
@@ -251,20 +294,25 @@ private fun ServerListPage(
                                 onRemoveServer = onRemoveServer
                             )
                         }
-                        ItemDivider()
                     }
                 } else {
-                    ServerItemRow(
-                        serverCache = serverCache,
-                        selectedGuid = selectedGuid,
-                        subscriptionId = subscriptionId,
-                        onSelectServer = onSelectServer,
-                        onEditServer = onEditServer,
-                        onShareServer = onShareServer,
-                        onMoreServer = onMoreServer,
-                        onRemoveServer = onRemoveServer
-                    )
-                    ItemDivider()
+                    Surface(
+                        modifier = cardModifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = cardColor,
+                        border = cardBorder,
+                    ) {
+                        ServerItemRow(
+                            serverCache = serverCache,
+                            selectedGuid = selectedGuid,
+                            subscriptionId = subscriptionId,
+                            onSelectServer = onSelectServer,
+                            onEditServer = onEditServer,
+                            onShareServer = onShareServer,
+                            onMoreServer = onMoreServer,
+                            onRemoveServer = onRemoveServer
+                        )
+                    }
                 }
             }
         }
@@ -375,7 +423,6 @@ private fun ServerItemColumn(
             onRemove = { onRemoveServer(serverCache.guid, profile.remarks) },
             onMore = { onMoreServer(serverCache.guid, profile) }
         )
-        ItemDivider()
     }
 }
 
@@ -401,6 +448,7 @@ fun ServerListItem(
     } else {
         stringResource(R.string.server_test_delay_value, testDelayMillis)
     }
+    val ext = extendedColors()
     val selectedStateDescription = if (isSelected) {
         stringResource(R.string.acc_selected_server)
     } else {
@@ -418,32 +466,22 @@ fun ServerListItem(
             .clickable(onClick = onClick)
             .then(dragModifier)
     ) {
-        Box(
-            Modifier
-                .width(10.dp)
-                .fillMaxHeight()
-        ) {
-            if (isSelected) {
-                Row {
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .width(4.dp)
-                            .fillMaxHeight()
-                            .padding(vertical = 10.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                }
-            }
-        }
-
         Column(
             Modifier
                 .weight(1f)
-                .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(remarks, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    remarks,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        lineBreak = LineBreak.Paragraph,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (doubleColumnDisplay) {
                     IconButton(onClick = onMore, Modifier.size(36.dp)) {
                         Icon(
@@ -487,27 +525,55 @@ fun ServerListItem(
                     ) {
                         Text(subscriptionRemarks.take(1).uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
+                    Spacer(Modifier.width(6.dp))
                 }
-                Text(statistics, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(statistics, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    typeDescription,
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorConfigType,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    testResult,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (testDelayMillis < 0L) colorPingRed else colorPing,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Text(
+                        typeDescription,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (testResult.isNotBlank()) {
+                    val failed = testDelayMillis < 0L
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (failed) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            ext.success.copy(alpha = 0.14f)
+                        },
+                        contentColor = if (failed) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            ext.success
+                        },
+                    ) {
+                        Text(
+                            testResult,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

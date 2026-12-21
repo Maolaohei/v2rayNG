@@ -18,6 +18,10 @@ object PrivilegePortsManager {
     private const val CHAIN4 = "v2ng_ports_out"
     private const val CHAIN6 = "v2ng_ports_out6"
     private const val TAG = "PrivilegePorts"
+    @Volatile
+    private var lastAppliedSpec: String? = null
+    @Volatile
+    private var lastAppliedUids: Set<Int> = emptySet()
 
     data class Status(
         val enabledPref: Boolean,
@@ -39,32 +43,57 @@ object PrivilegePortsManager {
             return Status(true, false, 0, "no_root")
         }
         val uids = resolveTargetUids(context)
-        return Status(true, true, uids.size, if (uids.isEmpty()) "no_targets" else "ready")
+        if (uids.isEmpty()) {
+            return Status(true, true, 0, "no_targets")
+        }
+        val applied = lastAppliedSpec == specFor(uids)
+        return Status(
+            enabledPref = true,
+            root = true,
+            appliedUids = if (applied) lastAppliedUids.size else 0,
+            detail = if (applied) "ready" else "pending",
+        )
     }
 
     /**
-     * Apply or clear based on current prefs. Safe to call after hide-target list sync.
+     * Reconcile the kernel rules with the current preferences and target list.
+     * Calls are serialized: apply/clear scripts never execute concurrently, and an
+     * unchanged configuration is a no-op. Call from a background dispatcher (su/root).
      * @return true when desired state was reached (or already clear when off).
      */
+    @Synchronized
     fun applyFromPrefs(context: Context): Boolean {
-        val enabled = isEnabled()
-        val hideOn = MmkvManager.decodeSettingsBool(AppConfig.PREF_PRIVILEGE_HIDE_VPN, false)
-        if (!enabled || !hideOn) {
+        val enforced = isEnabled() &&
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_PRIVILEGE_HIDE_VPN, false)
+        if (!enforced) {
             return clear(context)
-        }
-        if (!RootManager.isRootAvailable()) {
-            LogUtil.w(AppConfig.TAG, "$TAG: root unavailable, skip apply")
-            return false
         }
         val uids = resolveTargetUids(context)
         if (uids.isEmpty()) {
             LogUtil.w(AppConfig.TAG, "$TAG: no target uids, clear chains")
             return clear(context)
         }
-        return apply(context, uids)
+        val spec = specFor(uids)
+        if (lastAppliedSpec == spec) return true
+        if (!RootManager.isRootAvailable()) {
+            lastAppliedSpec = null
+            LogUtil.w(AppConfig.TAG, "$TAG: root unavailable, skip apply")
+            return false
+        }
+        val ok = apply(context, uids)
+        if (ok) {
+            lastAppliedSpec = spec
+            lastAppliedUids = uids.toSortedSet()
+        } else {
+            // Force the next reconcile to retry even when the desired spec is unchanged.
+            lastAppliedSpec = null
+        }
+        return ok
     }
 
+    @Synchronized
     fun clear(context: Context): Boolean {
+        if (lastAppliedSpec == "clear") return true
         if (!RootManager.isRootAvailable()) {
             return !isEnabled()
         }
@@ -80,8 +109,17 @@ object PrivilegePortsManager {
         }
         val result = RootShell.runScript(context, "v2ng_ports_clear.sh", script)
         LogUtil.i(AppConfig.TAG, "$TAG: clear code=${result.code}")
-        return result.success || result.code == 0
+        val ok = result.success || result.code == 0
+        if (ok) {
+            lastAppliedSpec = "clear"
+            lastAppliedUids = emptySet()
+        } else {
+            lastAppliedSpec = null
+        }
+        return ok
     }
+
+    private fun specFor(uids: Set<Int>): String = uids.sorted().joinToString(",")
 
     private fun apply(context: Context, uids: Collection<Int>): Boolean {
         val sorted = uids.toSortedSet()

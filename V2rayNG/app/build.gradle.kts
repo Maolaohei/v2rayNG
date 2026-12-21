@@ -229,5 +229,7 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     testImplementation(libs.mockito.core)
     testImplementation(libs.mockito.kotlin)
+    // The hook safety tests implement the modern libxposed chain contract directly.
+    testImplementation(project(":libxposed-api"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 }

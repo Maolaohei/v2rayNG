@@ -10,12 +10,39 @@ import com.v2ray.ang.xposed.hooks.hidevpn.HookNetworkInterfaceGetName
 import com.v2ray.ang.xposed.hooks.hidevpnapp.HookPackageManagerGetInstalledPackages
 import io.github.libxposed.api.XposedInterface
 
+/**
+ * Serializes installation attempts. Only a complete attempt commits installed
+ * state and publishes active; an incomplete/failed attempt can be retried.
+ */
+internal class InstallOnceGate {
+    private val lock = Any()
+
+    @Volatile
+    private var installed = false
+
+    val isInstalled: Boolean get() = installed
+
+    fun <T> run(
+        alreadyInstalled: () -> T,
+        isComplete: (T) -> Boolean,
+        onCommit: (T) -> Unit,
+        attempt: () -> T,
+    ): T = synchronized(lock) {
+        if (installed) return alreadyInstalled()
+        val result = attempt()
+        if (isComplete(result)) {
+            onCommit(result)
+            installed = true
+        }
+        result
+    }
+}
+
 object HookInstaller {
 
     private const val TAG = "XposedInit"
 
-    @Volatile
-    private var installed = false
+    private val installGate = InstallOnceGate()
 
     data class InstallReport(
         val modern: Boolean,
@@ -41,55 +68,65 @@ object HookInstaller {
             HookErrorStore.w(TAG, "classic install requested but modern interface already attached")
         }
 
-        if (installed) {
-            HookErrorStore.i(TAG, "install skipped: already installed modern=${XposedApi.isModern()}")
-            return InstallReport(XposedApi.isModern(), listOf("already-installed"), emptyList())
-        }
-        installed = true
-
-        // Restore last privilege settings before rename/sanitize hooks run (system_server reboot).
-        runCatching { PrivilegeSettingsStore.isEnabled() }
-            .onFailure { HookErrorStore.w(TAG, "preload privilege settings failed: ${it.message}") }
-
-        val systemContext = resolveSystemContext()
-        HookErrorStore.i(TAG, "handleSystemServerLoaded modern=${XposedApi.isModern()}")
-
-        val hooks: List<Pair<String, XHook>> = listOf(
-            "ConnectivityService" to ConnectivityServiceHookHelper(classLoader),
-            "IConnectivityManager.onTransact" to HookIConnectivityManagerOnTransact(classLoader, systemContext),
-            "PackageManager.hidevpnapp" to HookPackageManagerGetInstalledPackages(classLoader),
-            "NetworkCapabilities.writeToParcel" to HookNetworkCapabilitiesWriteToParcel(),
-            "NetworkInterface.rename" to HookNetworkInterfaceGetName(classLoader),
+        val report = installGate.run(
+            alreadyInstalled = {
+                HookErrorStore.i(TAG, "install skipped: already installed modern=${XposedApi.isModern()}")
+                InstallReport(XposedApi.isModern(), listOf("already-installed"), emptyList())
+            },
+            isComplete = { it.ok },
+            onCommit = { committed ->
+                HookStatusStore.markHookActive()
+                HookErrorStore.i(
+                    TAG,
+                    "hook active: all hooks installed success=${committed.success}",
+                )
+            },
+            attempt = { performInstall(classLoader) },
         )
-
-        val success = ArrayList<String>()
-        val failed = ArrayList<String>()
-        for ((name, hook) in hooks) {
-            try {
-                hook.injectHook()
-                success += name
-                HookErrorStore.i(TAG, "inject ok: $name")
-            } catch (e: Throwable) {
-                failed += name
-                HookErrorStore.e(TAG, "Failed to inject $name (${hook.javaClass.simpleName})", e)
-            }
-        }
-
-        // Only mark active when core IPC + at least one connectivity sanitizer installed.
-        val coreOk = success.any { it.startsWith("IConnectivityManager") }
-        val sanitizeOk = success.any {
-            it.startsWith("ConnectivityService") || it.startsWith("NetworkCapabilities")
-        }
-        if (coreOk && sanitizeOk) {
-            HookStatusStore.markHookActive()
-            HookErrorStore.i(TAG, "hook active: success=$success failed=$failed")
-        } else {
+        if (!report.ok) {
             HookErrorStore.e(
                 TAG,
-                "hook NOT fully active: success=$success failed=$failed (need IPC + connectivity sanitize)",
+                "hook NOT fully active: success=${report.success} failed=${report.failed}",
             )
         }
-        return InstallReport(XposedApi.isModern(), success, failed)
+        return report
+    }
+
+    private fun performInstall(classLoader: ClassLoader): InstallReport {
+        val success = ArrayList<String>()
+        val failed = ArrayList<String>()
+        return try {
+            // Restore last privilege settings before rename/sanitize hooks run (system_server reboot).
+            runCatching { PrivilegeSettingsStore.isEnabled() }
+                .onFailure { HookErrorStore.w(TAG, "preload privilege settings failed: ${it.message}") }
+
+            val systemContext = resolveSystemContext()
+            HookErrorStore.i(TAG, "handleSystemServerLoaded modern=${XposedApi.isModern()}")
+
+            val hooks: List<Pair<String, XHook>> = listOf(
+                "ConnectivityService" to ConnectivityServiceHookHelper(classLoader),
+                "IConnectivityManager.onTransact" to HookIConnectivityManagerOnTransact(classLoader, systemContext),
+                "PackageManager.hidevpnapp" to HookPackageManagerGetInstalledPackages(classLoader),
+                "NetworkCapabilities.writeToParcel" to HookNetworkCapabilitiesWriteToParcel(),
+                "NetworkInterface.rename" to HookNetworkInterfaceGetName(classLoader),
+            )
+
+            for ((name, hook) in hooks) {
+                try {
+                    hook.injectHook()
+                    success += name
+                    HookErrorStore.i(TAG, "inject ok: $name")
+                } catch (e: Throwable) {
+                    failed += name
+                    HookErrorStore.e(TAG, "Failed to inject $name (${hook.javaClass.simpleName})", e)
+                }
+            }
+            InstallReport(XposedApi.isModern(), success.toList(), failed.toList())
+        } catch (e: Throwable) {
+            failed += "installer:${e.javaClass.simpleName}"
+            HookErrorStore.e(TAG, "Unexpected installer failure", e)
+            InstallReport(XposedApi.isModern(), success.toList(), failed.toList())
+        }
     }
 
     private fun resolveSystemContext(): Context? = try {

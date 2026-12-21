@@ -9,6 +9,7 @@ import com.v2ray.ang.R
 import com.v2ray.ang.extension.isComplexType
 import com.v2ray.ang.extension.toast
 import com.v2ray.ang.extension.toastError
+import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.helper.MessageHelper
@@ -18,6 +19,7 @@ import com.v2ray.ang.service.CoreRootService
 import com.v2ray.ang.service.CoreVpnService
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
+import android.app.Service
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,7 +31,7 @@ object LauncherManager {
      * (which run on the main thread) never block spawning `su`.
      */
     fun prewarmRootCache() {
-        if (!SettingsManager.isRootMode()) return
+        if (SettingsManager.getRunMode() != RunMode.ROOT) return
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { RootManager.refresh() }
         }
@@ -120,22 +122,14 @@ object LauncherManager {
             context.toast(R.string.toast_services_start)
         }
 
-        val isRootMode = SettingsManager.isRootMode()
-        if (isRootMode && !RootManager.isRootAvailable()) {
+        val runMode = SettingsManager.getRunMode()
+        if (runMode == RunMode.ROOT && !RootManager.isRootAvailable()) {
             LogUtil.e(AppConfig.TAG, "LauncherManager: root mode requires root but none available")
             error(context.getString(R.string.toast_root_required))
         }
 
-        val intent = if (isRootMode) {
-            LogUtil.i(AppConfig.TAG, "LauncherManager: Starting Root service")
-            Intent(context.applicationContext, CoreRootService::class.java)
-        } else if (SettingsManager.isVpnMode()) {
-            LogUtil.i(AppConfig.TAG, "LauncherManager: Starting VPN service")
-            Intent(context.applicationContext, CoreVpnService::class.java)
-        } else {
-            LogUtil.i(AppConfig.TAG, "LauncherManager: Starting Proxy service")
-            Intent(context.applicationContext, CoreProxyOnlyService::class.java)
-        }
+        val intent = Intent(context.applicationContext, serviceClassFor(runMode))
+        LogUtil.i(AppConfig.TAG, "LauncherManager: Starting ${runMode.name} service")
 
         try {
             ContextCompat.startForegroundService(context, intent)
@@ -151,5 +145,12 @@ object LauncherManager {
             }
             throw e
         }
+    }
+
+    /** Service implementation selected from the single unified run mode. */
+    internal fun serviceClassFor(mode: RunMode): Class<out Service> = when (mode) {
+        RunMode.ROOT -> CoreRootService::class.java
+        RunMode.VPN -> CoreVpnService::class.java
+        RunMode.PROXY_ONLY -> CoreProxyOnlyService::class.java
     }
 }

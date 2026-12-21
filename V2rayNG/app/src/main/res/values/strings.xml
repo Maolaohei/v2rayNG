@@ -333,10 +333,10 @@
     <string name="title_pref_hev_tunnel_rw_timeout">Hev TUN read/write timeout (seconds; TCP/UDP defaults: 300/60)</string>
     <string name="title_mode_settings">Mode Settings</string>
     <string name="title_root_mode_enabled">Enable root mode (root users)</string>
-    <string name="summary_root_mode_enabled">Use root access for low-level transparent proxying. Root mode handles network traffic directly instead of using the Android VPN service. Standard mode, per-app routing, and VPN-related settings do not apply while root mode is enabled.</string>
+    <string name="summary_root_mode_enabled">Use root access for system-wide transparent proxying through iptables instead of the Android VPN service. Per-app proxy/bypass is applied by UID in the ROOT scripts; VPN-service-only options stay inactive. Switch modes from the Mode card on Home.</string>
     <string name="toast_root_required">Root access is required for this feature</string>
-    <string name="title_root_lan_sharing">Share VPN with LAN / tethered devices (root users)</string>
-    <string name="summary_root_lan_sharing">Route traffic from Wi-Fi hotspot and USB-tethered devices through the VPN.</string>
+    <string name="title_root_lan_sharing">Share proxy with LAN / tethered devices (ROOT or VPN)</string>
+    <string name="summary_root_lan_sharing">Forward Wi-Fi hotspot and USB-tethered client traffic through the ROOT tunnel, or through the VPN using a root helper. Requires su and is unavailable in proxy-only mode.</string>
 
     <string name="title_logcat" translatable="false">Logcat</string>
     <string name="logcat_copy">Copy</string>
@@ -597,6 +597,8 @@
     <string name="home_mode_hint_vpn">System-wide tunnel · most compatible</string>
     <string name="home_mode_hint_root">System-wide via root · no VPN icon · needs su</string>
     <string name="home_mode_switch_restart">Switching mode reconnects for a few seconds</string>
+    <string name="home_mode_checking_root">Checking ROOT access…</string>
+    <string name="home_mode_waiting_vpn">Waiting for VPN permission…</string>
     <string name="home_error_retry">Retry</string>
     <string name="home_error_use_vpn">Use VPN</string>
     <string name="home_error_dismiss">OK</string>
@@ -667,6 +669,7 @@
     <string name="summary_pref_privilege_ports">Root required. Reject target UIDs to 127.0.0.0/8 and ::1 (vpnhide-ports style). Never blocks this app UID</string>
     <string name="summary_pref_privilege_ports_status">Ports block: %1$s</string>
     <string name="summary_pref_privilege_ports_status_on">on (%1$d UIDs)</string>
+    <string name="summary_pref_privilege_ports_status_pending">on (waiting for rules to sync)</string>
     <string name="summary_pref_privilege_ports_status_off">off</string>
     <string name="summary_pref_privilege_ports_status_no_root">off (no root)</string>
     <string name="toast_privilege_ports_applied">Localhost block rules applied for hide targets</string>
@@ -777,4 +780,57 @@
     <string name="sub_info_open_page">Open subscription page</string>
     <string name="sub_info_traffic" translatable="false">%1$s / %2$s</string>
     <string name="sub_info_unlimited">Unlimited</string>
+
+    <!-- More tab: grouped navigation -->
+    <string name="more_section_connection">Connection &amp; network</string>
+    <string name="more_section_appearance">Appearance</string>
+    <string name="more_section_advanced">Advanced</string>
+    <string name="more_section_data">Data &amp; maintenance</string>
+    <string name="more_app_routing">App routing</string>
+    <string name="more_app_routing_desc">Choose which apps use the proxy</string>
+    <string name="more_network_tunnel">Network &amp; tunnel</string>
+    <string name="more_network_tunnel_desc">VPN, core, DNS, proxy protocols and ROOT</string>
+    <string name="more_appearance">Appearance &amp; interface</string>
+    <string name="more_appearance_desc">Theme, dynamic color, language and list layout</string>
+    <string name="more_hide">Hide &amp; detection evasion</string>
+    <string name="more_hide_desc">LSP hiding, port blocking and module status</string>
+    <string name="more_advanced_settings">Advanced settings</string>
+    <string name="more_advanced_settings_desc">Boot, speed tests, confirmations and system VPN settings</string>
+    <string name="more_backup">Backup &amp; restore</string>
+    <string name="more_backup_desc">Export or restore app configuration</string>
+    <string name="more_maintenance">Maintenance tools</string>
+    <string name="more_maintenance_desc">Logs, user assets and update checks</string>
+    <string name="more_about">About</string>
+    <string name="more_about_desc">Version, project and open-source information</string>
+    <string name="more_network_hub_desc">Pick the tunnel, core or protocol parameters to tune</string>
+    <string name="more_page_vpn_tunnel">VPN &amp; tunnel</string>
+    <string name="more_page_vpn_tunnel_desc">VPN DNS, interface, MTU and TUN engine</string>
+    <string name="more_page_core_dns">Core, DNS &amp; local proxy</string>
+    <string name="more_page_core_dns_desc">Traffic handling, DNS, routing and local SOCKS</string>
+    <string name="more_page_proxy_protocol">Proxy protocols</string>
+    <string name="more_page_proxy_protocol_desc">Mux, fragmentation and Observatory scheduling</string>
+    <string name="more_page_root">ROOT options &amp; status</string>
+    <string name="more_page_root_desc">LAN sharing, su status and ROOT help</string>
+    <string name="more_maintenance_hub_desc">Choose a maintenance tool</string>
+    <string name="more_section_display">Display &amp; layout</string>
+    <string name="more_section_language_theme">Language &amp; theme</string>
+    <string name="more_section_vpn_dns">VPN DNS &amp; interface</string>
+    <string name="more_section_traffic">Traffic handling</string>
+    <string name="more_section_tun_engine">TUN engine</string>
+    <string name="more_section_dns">DNS</string>
+    <string name="more_section_local_proxy">Local proxy</string>
+    <string name="more_section_logging">Logging</string>
+    <string name="more_section_root_status">ROOT</string>
+    <string name="root_page_current_mode_summary">Current mode: %1$s. Change it from the Mode card on Home.</string>
+    <string name="root_status_label">su access</string>
+    <string name="root_status_verified">Authorized</string>
+    <string name="root_status_not_verified">Not verified yet — checked when starting or switching to ROOT</string>
+    <string name="root_status_denied">Not granted or unavailable</string>
+    <string name="root_status_not_required">Not needed in proxy-only mode</string>
+    <string name="root_lan_proxy_only_unavailable">LAN sharing is available in VPN and ROOT modes. Proxy-only mode uses the local proxy port instead.</string>
+    <string name="more_open_root_options">ROOT options</string>
+    <string name="root_page_lan_sharing_summary">Share the ROOT tunnel with LAN and tethered devices. Requires su; only available in ROOT or VPN mode.</string>
+    <string name="routing_settings_section_general">General</string>
+    <string name="routing_settings_section_rules_count">Rules · %1$d</string>
+    <string name="routing_settings_section_empty">No routing rules yet. Tap + above to add one.</string>
 </resources>

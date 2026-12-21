@@ -38,7 +38,8 @@ fun MainTopBar(
     onSearchClose: () -> Unit,
     onSearchToggle: (Boolean) -> Unit,
     onAction: (MainAction) -> Unit,
-    onMoreMenuAction: (MainMoreMenuAction) -> Unit
+    onMoreMenuAction: (MainMoreMenuAction) -> Unit,
+    onBackClick: (() -> Unit)? = null,
 ) {
     var showImportMenu by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -58,7 +59,14 @@ fun MainTopBar(
         onSearchClose = onSearchClose,
         searchPlaceholder = stringResource(R.string.menu_item_search),
         navigationIcon = {
-            if (showSearch) {
+            if (onBackClick != null) {
+                IconButton(onClick = onBackClick) {
+                    Icon(
+                        painterResource(R.drawable.ic_arrow_back_24dp),
+                        contentDescription = stringResource(R.string.acc_back)
+                    )
+                }
+            } else if (showSearch) {
                 IconButton(onClick = onSearchClose) {
                     Icon(painterResource(R.drawable.ic_arrow_back_24dp), contentDescription = stringResource(R.string.acc_back))
                 }

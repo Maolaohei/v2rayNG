@@ -2,18 +2,26 @@ package com.v2ray.ang.ui.main
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,11 +34,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,13 +54,15 @@ import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.ui.compose.QRCodeDialog
+import com.v2ray.ang.ui.compose.appPageBackground
 import com.v2ray.ang.extension.delay
 import com.v2ray.ang.ui.routing.RoutingEditActivity
 import com.v2ray.ang.ui.routing.RoutingSettingScreen
 import com.v2ray.ang.ui.routing.RoutingSettingsViewModel
 import com.v2ray.ang.enums.RoutingType
 import com.v2ray.ang.ui.ScannerActivity
-import com.v2ray.ang.ui.settings.SettingsScreen
+import com.v2ray.ang.ui.settings.MoreContent
+import com.v2ray.ang.ui.settings.MorePage
 import com.v2ray.ang.ui.settings.SettingsViewModel
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.Utils
@@ -64,7 +77,7 @@ import kotlinx.coroutines.withContext
 fun MainScreen(
     mainViewModel: MainViewModel,
     onAction: (MainAction) -> Unit,
-    onNavigate: (MainDestination) -> Unit,
+    onMoreSettingsClosed: () -> Unit,
 ) {
     val uiState by mainViewModel.uiState.collectAsStateWithLifecycle()
     val groups = uiState.groups
@@ -80,6 +93,11 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.Home) }
+    var morePageName by rememberSaveable { mutableStateOf<String?>(null) }
+    val morePage = MorePage.entries.firstOrNull { it.name == morePageName }
+    BackHandler(enabled = selectedTab == MainTab.More && morePage != null) {
+        morePageName = morePage?.parent()?.name
+    }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showDelAllConfirm by remember { mutableStateOf(false) }
@@ -165,6 +183,7 @@ fun MainScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
         topBar = {
             MainTopBar(
@@ -172,8 +191,12 @@ fun MainScreen(
                     MainTab.Home -> stringResource(R.string.home_nav_home)
                     MainTab.Subscription -> stringResource(R.string.home_nav_subscription)
                     MainTab.Routing -> stringResource(R.string.home_nav_routing)
-                    MainTab.More -> stringResource(R.string.home_nav_more)
+                    MainTab.More -> morePage?.let { stringResource(it.titleRes) }
+                        ?: stringResource(R.string.home_nav_more)
                 },
+                onBackClick = if (selectedTab == MainTab.More && morePage != null) {
+                    { morePageName = morePage.parent()?.name }
+                } else null,
                 isLoading = isLoading,
                 showActions = selectedTab == MainTab.Subscription,
                 showSearch = showSearch,
@@ -208,7 +231,13 @@ fun MainScreen(
             bottomBar = {
                 MainBottomBar(
                     selectedTab = selectedTab,
-                    onTabSelected = { selectedTab = it }
+                    onTabSelected = { next ->
+                        if (selectedTab == MainTab.More && next != MainTab.More) {
+                            onMoreSettingsClosed()
+                        }
+                        if (next != MainTab.More) morePageName = null
+                        selectedTab = next
+                    }
                 )
             },
             floatingActionButton = {},
@@ -222,6 +251,10 @@ fun MainScreen(
                         isTesting = isTesting,
                         statusText = displayText,
                         selectedGuid = selectedGuid,
+                        runMode = uiState.runMode,
+                        isSwitchingMode = uiState.isSwitchingMode,
+                        pendingRunMode = uiState.pendingRunMode,
+                        startError = uiState.lastStartError,
                         onAction = onAction,
                         onOpenSubscriptions = { selectedTab = MainTab.Subscription },
                         modifier = Modifier.padding(innerPadding)
@@ -231,6 +264,7 @@ fun MainScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .appPageBackground()
                             .padding(innerPadding)
                     ) {
                         // Fork layout: nodes count + Test all above group tabs
@@ -245,7 +279,7 @@ fun MainScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 8.dp),
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -254,11 +288,34 @@ fun MainScreen(
                                     R.string.home_nodes_count,
                                     currentGroupServers.size
                                 ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                            TextButton(onClick = { onAction(MainAction.TestAllServers) }) {
-                                Text(stringResource(R.string.home_test_all))
+                            val actionShape = RoundedCornerShape(12.dp)
+                            Surface(
+                                shape = actionShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .clip(actionShape)
+                                    .clickable { onAction(MainAction.TestAllServers) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_refresh_24dp),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = stringResource(R.string.home_test_all),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
                         if (groups.size > 1) {
@@ -325,10 +382,12 @@ fun MainScreen(
                     )
                 }
                 MainTab.More -> {
-                    // Fork layout: More tab hosts the settings page
-                    SettingsScreen(
+                    // Grouped settings hosted in-tab; navigation is hoisted for the top bar/back.
+                    MoreContent(
                         viewModel = viewModel(),
-                        onBackClick = {},
+                        mode = uiState.runMode,
+                        selectedPage = morePage,
+                        onPageSelected = { morePageName = it?.name },
                         onModeHelpClicked = { Utils.openUri(context, AppConfig.APP_WIKI_MODE) },
                         onSystemVpnSettingsClicked = {
                             try {
@@ -337,7 +396,6 @@ fun MainScreen(
                                 context.toastError(R.string.toast_system_vpn_settings_unavailable)
                             }
                         },
-                        showTopBar = false,
                         modifier = Modifier.padding(innerPadding)
                     )
                 }

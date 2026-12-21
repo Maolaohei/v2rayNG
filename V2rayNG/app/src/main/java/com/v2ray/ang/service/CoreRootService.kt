@@ -9,20 +9,19 @@ import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.core.CoreServiceManager
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.NotificationManager
+import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.root.RootProxyManager
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.SoftReference
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,11 +39,22 @@ class CoreRootService : Service(), ServiceControl {
     private val lifecycle = RootServiceLifecycle(
         ensureForeground = { NotificationManager.ensureForeground() },
         isCoreRunning = { CoreServiceManager.isRunning() },
-        startCoreLoop = { CoreServiceManager.startCoreLoop(null) },
+        startCoreLoop = { CoreServiceManager.startCoreLoop(null, notifyStartSuccess = false) },
         startRootProxy = { RootProxyManager.start(this) },
         stopRootProxy = { RootProxyManager.stop(this) },
-        stopCoreLoop = { CoreServiceManager.stopCoreLoop() },
+        stopCoreLoop = {
+            CoreServiceManager.stopCoreLoop()
+            // Runs on the lifecycle's IO lane; wait so a queued restart cannot observe
+            // the old native loop as still running and skip its own setup.
+            CoreServiceManager.awaitCoreStoppedBlocking()
+        },
         stopSelf = { stopSelf() },
+        onStarted = {
+            MessageHelper.sendMsg2UI(this, AppConfig.MSG_STATE_START_SUCCESS, "")
+        },
+        onSetupFailed = { message ->
+            MessageHelper.sendMsg2UI(this, AppConfig.MSG_STATE_START_FAILURE, message)
+        },
     )
 
     override fun onCreate() {
@@ -88,7 +98,6 @@ class CoreRootService : Service(), ServiceControl {
  */
 internal class RootServiceLifecycle(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val teardownTimeoutMs: Long = SETUP_TEARDOWN_TIMEOUT_MS,
     private val ensureForeground: () -> Unit,
     private val isCoreRunning: () -> Boolean,
     private val startCoreLoop: () -> Boolean,
@@ -101,15 +110,22 @@ internal class RootServiceLifecycle(
     private val logError: (String, Throwable?) -> Unit = { message, error ->
         if (error != null) LogUtil.e(AppConfig.TAG, message, error) else LogUtil.e(AppConfig.TAG, message)
     },
+    private val onStarted: () -> Unit = {},
+    private val onSetupFailed: (String) -> Unit = {},
 ) {
     private val stateLock = Any()
     private val serviceJob = SupervisorJob()
-    private val serviceScope = CoroutineScope(serviceJob + ioDispatcher)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val serialDispatcher = ioDispatcher.limitedParallelism(1)
+    private val serviceScope = CoroutineScope(serviceJob + serialDispatcher)
     private val hasTornDown = AtomicBoolean(false)
 
     @Volatile
     private var isStopping = false
     private var setupJob: Job? = null
+    private var cleanupJob: Job? = null
+    @Volatile
+    private var routed = false
 
     fun onStartCommand(): Int {
         ensureForeground()
@@ -126,7 +142,7 @@ internal class RootServiceLifecycle(
                 return Service.START_STICKY
             }
 
-            if (isCoreRunning()) {
+            if (routed && isCoreRunning()) {
                 logInfo("StartCore-Root: Core is already running")
                 return Service.START_STICKY
             }
@@ -142,35 +158,47 @@ internal class RootServiceLifecycle(
     fun requestStop() {
         synchronized(stateLock) {
             isStopping = true
+            routed = false
             setupJob?.cancel()
         }
         stopSelf()
     }
 
+    /**
+     * Non-blocking teardown. A single cleanup task is queued on the same serial lane
+     * as setup, so it runs only after any in-flight (possibly uncancellable) root
+     * script returns. It can therefore never overlap or race with late setup.
+     */
     fun onDestroy() {
         synchronized(stateLock) {
             isStopping = true
-        }
-        // Wait for any in-flight async setup to finish before tearing down. The rules are
-        // installed off the main thread and can take seconds (the setup script waits for the
-        // tun to appear); if a stop arrives during that window, teardown would run first and
-        // the setup would then re-install the rules + tun pointing at a now-dead core,
-        // blackholing all traffic until the next start/stop cycle clears it. Bound the wait
-        // to avoid an ANR if su or setup hangs during traffic-leak-safe teardown.
-        runBlocking {
-            withTimeoutOrNull(teardownTimeoutMs) {
-                serviceJob.cancelAndJoin()
+            routed = false
+            setupJob?.cancel()
+            if (cleanupJob == null) {
+                cleanupJob = serviceScope.launch { runCleanup() }
             }
         }
+    }
+
+    private fun runCleanup() {
         if (hasTornDown.compareAndSet(false, true)) {
             // Remove routing rules BEFORE stopping the core so traffic is never redirected
-            // to a dead listener. Synchronous on purpose — leaving rules behind breaks the net.
-            stopRootProxy()
-            stopCoreLoop()
+            // to a dead listener.
+            try {
+                stopRootProxy()
+            } catch (e: Exception) {
+                logError("StartCore-Root: failed to remove root routing during teardown", e)
+            }
+            try {
+                stopCoreLoop()
+            } catch (e: Exception) {
+                logError("StartCore-Root: failed to stop core during teardown", e)
+            }
         }
     }
 
     private fun CoroutineScope.runSetup() {
+        var coreStarted = false
         try {
             if (!isActive || isStopping) {
                 return
@@ -181,6 +209,7 @@ internal class RootServiceLifecycle(
                 stopOnSetupFailure()
                 return
             }
+            coreStarted = true
 
             if (!isActive || isStopping) {
                 logInfo("StartCore-Root: setup cancelled before installing root routing")
@@ -189,12 +218,20 @@ internal class RootServiceLifecycle(
 
             if (!startRootProxy()) {
                 logError("StartCore-Root: setup failed to install root routing", null)
+                onSetupFailed(ROOT_ROUTE_SETUP_FAILED)
                 stopOnSetupFailure()
+                return
             }
+            if (!isActive || isStopping) {
+                return
+            }
+            routed = true
+            onStarted()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logError("StartCore-Root: setup failed unexpectedly during core startup", e)
+            if (coreStarted) onSetupFailed(e.message?.takeIf { it.isNotBlank() } ?: ROOT_ROUTE_SETUP_FAILED)
             stopOnSetupFailure()
         }
     }
@@ -210,6 +247,7 @@ internal class RootServiceLifecycle(
     }
 
     companion object {
-        internal const val SETUP_TEARDOWN_TIMEOUT_MS = 10_000L
+        internal const val ROOT_ROUTE_SETUP_FAILED =
+            "ROOT routing setup failed. Check root access and logs."
     }
 }

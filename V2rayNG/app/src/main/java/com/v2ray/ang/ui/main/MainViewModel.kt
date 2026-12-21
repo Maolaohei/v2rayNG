@@ -14,6 +14,7 @@ import com.v2ray.ang.dto.TestServiceMessage
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.ServersCache
 import com.v2ray.ang.dto.entities.SubscriptionCache
+import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.extension.isComplexType
 import com.v2ray.ang.extension.matchesPattern
 import com.v2ray.ang.extension.moveItem
@@ -73,7 +74,8 @@ class MainViewModel(
             selectedGroupId = dataSource.getSelectedSubscriptionId(),
             selectedGuid = dataSource.getSelectServer(),
             confirmRemove = dataSource.getConfirmRemove(),
-            doubleColumnDisplay = dataSource.getDoubleColumnDisplay()
+            doubleColumnDisplay = dataSource.getDoubleColumnDisplay(),
+            runMode = dataSource.getRunMode()
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -122,7 +124,9 @@ class MainViewModel(
             MainServiceEvent.StateNotRunning -> updateRunningState(false, clearTestingText = false)
             MainServiceEvent.StateStartSuccess -> {
                 toastSuccess(R.string.toast_services_success)
-                updateRunningState(true)
+                updateRunningState(true).also {
+                    _uiState.update { state -> state.copy(lastStartError = null) }
+                }
             }
 
             is MainServiceEvent.StateStartFailure -> {
@@ -132,6 +136,7 @@ class MainViewModel(
                     toastError(R.string.toast_services_failure)
                 }
                 updateRunningState(false)
+                _uiState.update { it.copy(lastStartError = event.message?.takeIf(String::isNotBlank)) }
             }
 
             MainServiceEvent.StateStopSuccess -> updateRunningState(false)
@@ -285,6 +290,9 @@ class MainViewModel(
             MainAction.ImportConfigLocal,
             is MainAction.ImportManually,
             MainAction.RestartService,
+            is MainAction.SelectRunMode,
+            MainAction.RetryServiceStart,
+            MainAction.DismissStartError,
             MainAction.LocateSelectedServer,
             is MainAction.EditServer,
             is MainAction.ShareClipboard,
@@ -315,9 +323,27 @@ class MainViewModel(
         _uiState.update {
             it.copy(
                 confirmRemove = dataSource.getConfirmRemove(),
-                doubleColumnDisplay = dataSource.getDoubleColumnDisplay()
+                doubleColumnDisplay = dataSource.getDoubleColumnDisplay(),
+                runMode = dataSource.getRunMode()
             )
         }
+    }
+
+    fun updateRunMode(mode: RunMode) {
+        _uiState.update { it.copy(runMode = mode) }
+    }
+
+    fun setModeSwitchState(switching: Boolean, target: RunMode? = null) {
+        _uiState.update {
+            it.copy(
+                isSwitchingMode = switching,
+                pendingRunMode = if (switching) target else null
+            )
+        }
+    }
+
+    fun clearStartError() {
+        _uiState.update { it.copy(lastStartError = null) }
     }
 
     // ---------- Group & server loading ----------

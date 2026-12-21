@@ -108,7 +108,7 @@ class CoreVpnService : VpnService(), ServiceControl {
             return
         }
         // Push hidevpn/rename settings into system_server before traffic/iface probes race.
-        runCatching { PrivilegeSettingsClient.sync() }
+        runCatching { PrivilegeSettingsClient.syncAsync() }
             .onFailure { LogUtil.w(AppConfig.TAG, "StartCore-VPN: privilege sync failed: ${it.message}") }
         if (!CoreServiceManager.startCoreLoop(mInterface)) {
             LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to start core loop")

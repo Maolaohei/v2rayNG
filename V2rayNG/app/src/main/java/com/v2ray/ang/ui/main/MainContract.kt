@@ -3,6 +3,7 @@ package com.v2ray.ang.ui.main
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.GroupMapItem
 import com.v2ray.ang.dto.LocateTarget
+import com.v2ray.ang.enums.RunMode
 
 /** Locale-neutral state formatted only when it reaches the main UI. */
 sealed interface MainStatus {
@@ -26,6 +27,10 @@ data class MainUiState(
     val locateTarget: LocateTarget? = null,
     val confirmRemove: Boolean = false,
     val doubleColumnDisplay: Boolean = false,
+    val runMode: RunMode = RunMode.VPN,
+    val isSwitchingMode: Boolean = false,
+    val pendingRunMode: RunMode? = null,
+    val lastStartError: String? = null,
     val shareQRCodeBitmap: android.graphics.Bitmap? = null
 )
 
@@ -53,6 +58,9 @@ sealed interface MainAction {
     data object ImportConfigLocal : MainAction
     data class ImportManually(val type: Int) : MainAction
     data object RestartService : MainAction
+    data class SelectRunMode(val mode: RunMode) : MainAction
+    data object RetryServiceStart : MainAction
+    data object DismissStartError : MainAction
     data object LocateSelectedServer : MainAction
 
     data class SelectGroup(val groupId: String) : MainAction

@@ -25,6 +25,7 @@ class CoreRootServiceTest {
         val callOrder = Collections.synchronizedList(mutableListOf<String>())
         val setupCompleted = CountDownLatch(1)
         val stopSelfCalls = AtomicInteger(0)
+        val started = CountDownLatch(1)
 
         val lifecycle = RootServiceLifecycle(
             ioDispatcher = Dispatchers.IO,
@@ -51,6 +52,7 @@ class CoreRootServiceTest {
             logInfo = {},
             logWarn = {},
             logError = { _, _ -> },
+            onStarted = { started.countDown() },
         )
 
         val startResult = lifecycle.onStartCommand()
@@ -58,16 +60,17 @@ class CoreRootServiceTest {
         assertEquals(Service.START_STICKY, startResult)
         assertEquals(callerThread, foregroundThread.get())
         assertTrue(setupCompleted.await(5, TimeUnit.SECONDS))
+        assertTrue(started.await(5, TimeUnit.SECONDS))
         assertNotSame(callerThread, startCoreThread.get())
         assertNotSame(callerThread, rootStartThread.get())
         assertEquals(listOf("ensureForeground", "startCoreLoop", "startRootProxy"), callOrder)
         assertEquals(0, stopSelfCalls.get())
 
         lifecycle.onDestroy()
-        assertEquals(
-            listOf("ensureForeground", "startCoreLoop", "startRootProxy", "stopRootProxy", "stopCoreLoop"),
-            callOrder
-        )
+        assertTrue(waitUntil {
+            callOrder ==
+            listOf("ensureForeground", "startCoreLoop", "startRootProxy", "stopRootProxy", "stopCoreLoop")
+        })
     }
 
     @Test
@@ -189,6 +192,8 @@ class CoreRootServiceTest {
     fun rootProxyFailureStopsServiceAndDestroyRemovesRulesBeforeStoppingCore() {
         val stopSelfCalled = CountDownLatch(1)
         val teardownOrder = Collections.synchronizedList(mutableListOf<String>())
+        val failureMessages = Collections.synchronizedList(mutableListOf<String>())
+        val startedCalls = AtomicInteger(0)
 
         val lifecycle = RootServiceLifecycle(
             ioDispatcher = Dispatchers.IO,
@@ -202,13 +207,17 @@ class CoreRootServiceTest {
             logInfo = {},
             logWarn = {},
             logError = { _, _ -> },
+            onStarted = { startedCalls.incrementAndGet() },
+            onSetupFailed = { failureMessages.add(it) },
         )
 
         lifecycle.onStartCommand()
         assertTrue(stopSelfCalled.await(5, TimeUnit.SECONDS))
         lifecycle.onDestroy()
 
-        assertEquals(listOf("stopRootProxy", "stopCoreLoop"), teardownOrder)
+        assertTrue(waitUntil { teardownOrder == listOf("stopRootProxy", "stopCoreLoop") })
+        assertEquals(listOf(RootServiceLifecycle.ROOT_ROUTE_SETUP_FAILED), failureMessages)
+        assertEquals(0, startedCalls.get())
     }
 
     @Test
@@ -245,6 +254,8 @@ class CoreRootServiceTest {
         lifecycle.requestStop()
         lifecycle.onDestroy()
 
+        assertTrue(waitUntil { teardownOrder == listOf("stopRootProxy", "stopCoreLoop") })
+        Thread.sleep(50)
         assertEquals(listOf("stopRootProxy", "stopCoreLoop"), teardownOrder)
         assertEquals(Service.START_NOT_STICKY, lifecycle.onStartCommand())
         assertEquals(1, coreStartCalls.get())
@@ -298,18 +309,19 @@ class CoreRootServiceTest {
         assertFalse(destroyThread.isAlive)
 
         assertFalse(rootStartCalled.get())
-        assertEquals(listOf("startCoreLoop", "stopSelf", "stopRootProxy", "stopCoreLoop"), events)
+        assertTrue(waitUntil {
+            events == listOf("startCoreLoop", "stopSelf", "stopRootProxy", "stopCoreLoop")
+        })
     }
 
     @Test
-    fun onDestroyBoundsWaitWhenSetupExceedsTeardownTimeout() {
+    fun onDestroyIsNonBlockingAndQueuesCleanupBehindSlowSetup() {
         val coreEntered = CountDownLatch(1)
         val releaseCore = CountDownLatch(1)
         val teardownOrder = Collections.synchronizedList(mutableListOf<String>())
 
         val lifecycle = RootServiceLifecycle(
             ioDispatcher = Dispatchers.IO,
-            teardownTimeoutMs = 100L,
             ensureForeground = {},
             isCoreRunning = { false },
             startCoreLoop = {
@@ -334,10 +346,23 @@ class CoreRootServiceTest {
             lifecycle.onDestroy()
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
 
-            assertTrue(elapsedMs < 2_000, "onDestroy took ${elapsedMs}ms despite 100ms timeout")
-            assertEquals(listOf("stopRootProxy", "stopCoreLoop"), teardownOrder)
+            assertTrue(elapsedMs < 2_000, "onDestroy blocked the caller for ${elapsedMs}ms")
+            // Cleanup must neither time out into an overlapping teardown nor run before setup exits.
+            Thread.sleep(150)
+            assertTrue(teardownOrder.isEmpty())
+            releaseCore.countDown()
+            assertTrue(waitUntil { teardownOrder == listOf("stopRootProxy", "stopCoreLoop") })
         } finally {
             releaseCore.countDown()
         }
+    }
+
+    private fun waitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            if (condition()) return true
+            Thread.sleep(5)
+        }
+        return condition()
     }
 }

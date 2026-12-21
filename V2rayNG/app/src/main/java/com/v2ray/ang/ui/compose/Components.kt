@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -245,8 +248,11 @@ fun ItemDivider() {
 
 @Composable
 fun AppDivider(modifier: Modifier = Modifier) {
-    val color = if (LocalDarkTheme.current) dividerColorDark else dividerColorLight
-    HorizontalDivider(modifier = modifier.fillMaxWidth(), thickness = 1.dp, color = color)
+    HorizontalDivider(
+        modifier = modifier.fillMaxWidth(),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+    )
 }
 
 @Composable
@@ -301,11 +307,18 @@ fun ReorderableCollectionItemScope.reorderableDragHandle(): Modifier {
 fun ReorderableListItem(
     scope: ReorderableCollectionItemScope,
     isDragging: Boolean,
+    modifier: Modifier = Modifier,
+    shape: Shape = RectangleShape,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    border: BorderStroke? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     val elevation by reorderableElevation(isDragging)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = containerColor,
+        border = border,
         shadowElevation = elevation
     ) {
         Row(
@@ -322,13 +335,20 @@ fun ReorderableListItem(
 fun ReorderableGridItem(
     scope: ReorderableCollectionItemScope,
     isDragging: Boolean,
+    modifier: Modifier = Modifier,
+    shape: Shape = RectangleShape,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    border: BorderStroke? = null,
     content: @Composable () -> Unit
 ) {
     val elevation by reorderableElevation(isDragging)
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(with(scope) { reorderableDragHandle() }),
+        shape = shape,
+        color = containerColor,
+        border = border,
         shadowElevation = elevation
     ) {
         content()

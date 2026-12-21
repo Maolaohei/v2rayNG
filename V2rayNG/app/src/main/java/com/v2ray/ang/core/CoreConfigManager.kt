@@ -518,8 +518,12 @@ object CoreConfigManager {
         val vpn = SettingsManager.isVpnMode()
         val useHev = SettingsManager.isUsingHevTun()
         val forcedByHev = vpn && useHev
-        val forcedBySocksRoot = SettingsManager.isRootMode()
-                || MmkvManager.decodeSettingsBool(AppConfig.PREF_ROOT_LAN_SHARING)
+        val runMode = SettingsManager.getRunMode()
+        // Root mode itself always needs the local SOCKS inbound. LAN sharing is only
+        // meaningful for VPN/ROOT; a leftover preference must not affect proxy-only.
+        val forcedBySocksRoot = runMode == com.v2ray.ang.enums.RunMode.ROOT
+                || (runMode.canShareToLan
+                && MmkvManager.decodeSettingsBool(AppConfig.PREF_ROOT_LAN_SHARING))
 
         val enableLocalProxy = forcedByHev || forcedBySocksRoot || MmkvManager.decodeSettingsBool(AppConfig.PREF_ENABLE_LOCAL_PROXY, true)
 

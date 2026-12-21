@@ -23,6 +23,16 @@ data class DetectionResult(
     val httpProxy: String?,
 )
 
+internal fun selectProxyForDetection(
+    defaultProxy: String?,
+    activeProxy: String?,
+    networkProxies: List<String?>,
+): String? {
+    if (!defaultProxy.isNullOrEmpty()) return defaultProxy
+    if (!activeProxy.isNullOrEmpty()) return activeProxy
+    return networkProxies.firstOrNull { !it.isNullOrEmpty() }
+}
+
 object VpnDetectionTest {
 
     fun runDetection(context: Context): DetectionResult {
@@ -58,31 +68,46 @@ object VpnDetectionTest {
         }
 
         val networks = cm.allNetworks ?: emptyArray()
+        val linkPropertiesByNetwork = HashMap<Network, LinkProperties?>()
+        val networkProxies = ArrayList<String?>(networks.size)
         for (network in networks) {
-            val caps = cm.getNetworkCapabilities(network) ?: continue
-            val hasVpnTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            // Missing NOT_VPN alone is noisy on some ROMs; only count with TRANSPORT_VPN.
-            if (hasVpnTransport) {
-                frameworkDetected += "NetworkCapabilities"
-            } else if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                // Keep as weak signal for debugging, but do not mark hard VPN detection alone.
-                frameworkDetected += "MissingNotVpn"
+            val caps = cm.getNetworkCapabilities(network)
+            if (caps != null) {
+                val hasVpnTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                // Missing NOT_VPN alone is noisy on some ROMs; only count with TRANSPORT_VPN.
+                if (hasVpnTransport) {
+                    frameworkDetected += "NetworkCapabilities"
+                } else if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    // Keep as weak signal for debugging, but do not mark hard VPN detection alone.
+                    frameworkDetected += "MissingNotVpn"
+                }
             }
             val lp = cm.getLinkProperties(network)
-            if (isVpnInterface(lp?.interfaceName)) {
+            linkPropertiesByNetwork[network] = lp
+            networkProxies.add(formatProxyInfo(readProxyFromLinkProperties(lp)))
+            if (caps != null && isVpnInterfaceName(lp?.interfaceName)) {
                 lp?.interfaceName?.let(frameworkInterfaces::add)
                 frameworkDetected += "LinkProperties"
             }
         }
 
-        val activeLinkProperties = readActiveLinkProperties(cm)
-        if (isVpnInterface(activeLinkProperties?.interfaceName)) {
+        val activeNetwork = readActiveNetwork(cm)
+        val activeLinkProperties = if (activeNetwork != null) {
+            if (linkPropertiesByNetwork.containsKey(activeNetwork)) {
+                linkPropertiesByNetwork[activeNetwork]
+            } else {
+                runCatching { cm.getLinkProperties(activeNetwork) }.getOrNull()
+            }
+        } else {
+            null
+        }
+        if (isVpnInterfaceName(activeLinkProperties?.interfaceName)) {
             activeLinkProperties?.interfaceName?.let(frameworkInterfaces::add)
             frameworkDetected += "LinkProperties"
         }
 
         val nativeInterfaces = checkNetworkInterfaces()
-        val httpProxy = readHttpProxy(cm)
+        val httpProxy = readHttpProxy(cm, activeLinkProperties, networkProxies)
         return DetectionResult(
             frameworkDetected = frameworkDetected.toList(),
             nativeDetected = nativeInterfaces.isNotEmpty(),
@@ -103,41 +128,34 @@ object VpnDetectionTest {
             val name = iface.name ?: continue
             val isUp = runCatching { iface.isUp }.getOrElse { false }
             if (!isUp) continue
-            if (isVpnInterface(name)) {
+            if (isVpnInterfaceName(name)) {
                 matches.add(name)
             }
         }
         return matches
     }
 
-    private fun isVpnInterface(name: String?): Boolean {
-        if (name.isNullOrEmpty()) return false
-        val lower = name.lowercase()
-        return lower.startsWith("tun") || lower.startsWith("ppp") || lower.startsWith("tap")
-    }
-
-    private fun readHttpProxy(cm: ConnectivityManager): String? {
+    private fun readHttpProxy(
+        cm: ConnectivityManager,
+        activeLinkProperties: LinkProperties?,
+        networkProxies: List<String?>,
+    ): String? {
         val defaultProxy = try {
             val method = cm.javaClass.getMethod("getDefaultProxy")
             method.invoke(cm) as? android.net.ProxyInfo
         } catch (_: Throwable) {
             null
         }
-        val activeLinkProperties = readActiveLinkProperties(cm)
-        val networks = cm.allNetworks ?: emptyArray()
-        val proxies = buildList {
-            add(formatProxyInfo(defaultProxy))
-            add(formatProxyInfo(readProxyFromLinkProperties(activeLinkProperties)))
-            for (network in networks) {
-                add(formatProxyInfo(readProxyFromLinkProperties(cm.getLinkProperties(network))))
-            }
-        }
-        return proxies.firstOrNull { !it.isNullOrEmpty() }
+        return selectProxyForDetection(
+            defaultProxy = formatProxyInfo(defaultProxy),
+            activeProxy = formatProxyInfo(readProxyFromLinkProperties(activeLinkProperties)),
+            networkProxies = networkProxies,
+        )
     }
 
-    private fun readActiveLinkProperties(cm: ConnectivityManager): LinkProperties? {
+    private fun readActiveNetwork(cm: ConnectivityManager): Network? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
-        return runCatching { cm.getLinkProperties(cm.activeNetwork) }.getOrNull()
+        return runCatching { cm.activeNetwork }.getOrNull()
     }
 
     private fun readProxyFromLinkProperties(lp: LinkProperties?): android.net.ProxyInfo? {

@@ -17,6 +17,7 @@ import com.v2ray.ang.dto.entities.RulesetItem
 import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.dto.entities.ensureUniqueIds
 import com.v2ray.ang.enums.EConfigType
+import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.enums.RoutingType
 import com.v2ray.ang.enums.VpnInterfaceAddressConfig
 import com.v2ray.ang.extension.moveItem
@@ -36,6 +37,7 @@ import kotlin.random.Random
 object SettingsManager {
 
     fun initApp(context: Context) {
+        migrateLegacyRunMode()
         ensureDefaultSettings()
         //ensureDefaultSubscription()
         initRoutingRulesets(context)
@@ -447,15 +449,42 @@ object SettingsManager {
      * @return True if VPN mode is enabled, false otherwise.
      */
     fun isVpnMode(): Boolean {
-        val mode = MmkvManager.decodeSettingsString(AppConfig.PREF_MODE)
-        return mode == null || mode == VPN
+        return getRunMode() == RunMode.VPN
     }
 
     /**
      * Check if a root (system-wide) run mode is selected.
      */
     fun isRootMode(): Boolean {
-        return MmkvManager.decodeSettingsBool(AppConfig.PREF_ROOT_MODE_ENABLE, false)
+        return getRunMode() == RunMode.ROOT
+    }
+
+    /** The one persisted run mode used by both UI and daemon processes. */
+    fun getRunMode(): RunMode {
+        return RunMode.fromStorage(MmkvManager.decodeSettingsString(AppConfig.PREF_MODE))
+            ?: RunMode.VPN
+    }
+
+    /** Persist a validated mode and retire the legacy independent root switch. */
+    fun setRunMode(mode: RunMode) {
+        MmkvManager.encodeSettings(AppConfig.PREF_MODE, mode.storageValue)
+        MmkvManager.encodeSettings(AppConfig.PREF_ROOT_MODE_ENABLE, false)
+    }
+
+    /**
+     * Idempotently folds the old separate root toggle into the unified mode.
+     * Safe to run on every process start and after restoring an old backup.
+     */
+    internal fun migrateLegacyRunMode() {
+        val stored = MmkvManager.decodeSettingsString(AppConfig.PREF_MODE)
+        val legacyRoot = MmkvManager.decodeSettingsBool(AppConfig.PREF_ROOT_MODE_ENABLE, false)
+        val resolved = RunMode.resolveLegacy(stored, legacyRoot)
+        if (stored != resolved.storageValue) {
+            MmkvManager.encodeSettings(AppConfig.PREF_MODE, resolved.storageValue)
+        }
+        if (legacyRoot) {
+            MmkvManager.encodeSettings(AppConfig.PREF_ROOT_MODE_ENABLE, false)
+        }
     }
 
     /**

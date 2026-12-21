@@ -50,7 +50,8 @@ class AngApplication : Application() {
         ThemeManager.refresh()
 
         // Register hidevpn settings bridge (no-op if LSPosed module inactive)
-        runCatching { PrivilegeSettingsClient.register(this) }
+        // Binder round-trips belong on the client's serial worker, not in Application.onCreate.
+        runCatching { PrivilegeSettingsClient.registerAsync(this) }
             .onFailure { com.v2ray.ang.util.LogUtil.w(AppConfig.TAG, "hidevpn register failed: ${it.message}") }
     }
 }

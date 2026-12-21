@@ -22,30 +22,36 @@ object RootManager {
     /** Last known result without probing. Defaults to false when never probed. */
     fun cachedRoot(): Boolean = cached ?: false
 
+    /** Null means this process has not completed a probe yet (unknown, not denied). */
+    fun cachedRootOrNull(): Boolean? = cached
+
     /**
      * Returns whether root is available, probing once if unknown.
      * May block while `su` is spawned; avoid calling on the main thread before a probe.
+     * A transient probe failure (timeout / I/O error) is not remembered as a denial, so
+     * a later retry performs a fresh probe.
      */
     fun isRootAvailable(forceRefresh: Boolean = false): Boolean {
         if (!forceRefresh) cached?.let { return it }
         val result = probe()
-        cached = result
-        return result
+        if (result != null) cached = result
+        return result ?: false
     }
 
     /** Probes root off the main thread, updates the cache, and returns the result. */
     suspend fun refresh(): Boolean = withContext(Dispatchers.IO) {
         val result = probe()
-        cached = result
-        result
+        if (result != null) cached = result
+        result ?: false
     }
 
-    private fun probe(): Boolean {
+    /** Returns null when the probe itself failed transiently; a real negative answer is cached. */
+    private fun probe(): Boolean? {
         return try {
             val result = RootProcessRunner.run(listOf("su", "-c", "id -u"), 10000, 1024)
             if (result.code == -1) {
                 LogUtil.w(AppConfig.TAG, "RootManager: su probe timed out")
-                return false
+                return null
             }
             val isRoot = result.code == 0 && result.output.lineSequence().filter { it.isNotBlank() }.lastOrNull()?.trim() == "0"
             LogUtil.i(AppConfig.TAG, "RootManager: root available = $isRoot")
@@ -53,7 +59,7 @@ object RootManager {
         } catch (e: Exception) {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             LogUtil.w(AppConfig.TAG, "RootManager: root probe failed", e)
-            false
+            null
         }
     }
 }

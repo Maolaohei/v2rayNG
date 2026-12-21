@@ -107,7 +107,6 @@ class HookIConnectivityManagerOnTransact(private val classLoader: ClassLoader, p
                 }
             },
         )
-        HookStatusStore.markHookActive()
         HookErrorStore.i(SOURCE, "Hooked IConnectivityManager.onTransact")
     }
 

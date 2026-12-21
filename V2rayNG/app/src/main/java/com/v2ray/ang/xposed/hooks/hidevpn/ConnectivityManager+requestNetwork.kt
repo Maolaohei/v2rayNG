@@ -8,6 +8,65 @@ import com.v2ray.ang.xposed.HookErrorStore
 import com.v2ray.ang.xposed.VpnHideContext
 import com.v2ray.ang.xposed.VpnSanitizer
 import com.v2ray.ang.xposed.hooks.SafeMethodHook
+import java.util.ArrayDeque
+
+/**
+ * Pairs a VpnHideContext nested UID frame with one hook invocation.
+ * Tokens are thread-local; exceptions inside beforeHook restore immediately,
+ * while successful beforeHook calls leave cleanup to afterHook.
+ */
+internal class VpnHideTargetUidScope {
+    private val scopes = ThreadLocal<ArrayDeque<VpnHideContext.TargetUidScope>>()
+
+    fun <T> enter(uid: Int, action: () -> T): T {
+        val scope = VpnHideContext.pushTargetUid(uid)
+        val stack = try {
+            val current = scopes.get() ?: ArrayDeque<VpnHideContext.TargetUidScope>().also {
+                scopes.set(it)
+            }
+            current.addLast(scope)
+            current
+        } catch (t: Throwable) {
+            if (scopes.get()?.isEmpty() == true) scopes.remove()
+            VpnHideContext.restoreTargetUid(scope)
+            throw t
+        }
+        return try {
+            action()
+        } catch (t: Throwable) {
+            discard(stack, scope)
+            VpnHideContext.restoreTargetUid(scope)
+            throw t
+        }
+    }
+
+    fun restore() {
+        val stack = scopes.get() ?: return
+        val scope = stack.peekLast()
+        if (scope == null) {
+            scopes.remove()
+            return
+        }
+        stack.removeLast()
+        try {
+            VpnHideContext.restoreTargetUid(scope)
+        } finally {
+            if (stack.isEmpty()) scopes.remove()
+        }
+    }
+
+    private fun discard(
+        stack: ArrayDeque<VpnHideContext.TargetUidScope>,
+        scope: VpnHideContext.TargetUidScope,
+    ) {
+        if (stack.peekLast() === scope) {
+            stack.removeLast()
+        } else {
+            stack.remove(scope)
+        }
+        if (stack.isEmpty()) scopes.remove()
+    }
+}
 
 class HookConnectivityManagerRequestNetwork(private val helper: ConnectivityServiceHookHelper) {
     private companion object {
@@ -495,23 +554,25 @@ class HookConnectivityManagerRequestNetwork(private val helper: ConnectivityServ
             Int::class.javaPrimitiveType,
             Int::class.javaPrimitiveType,
             object : SafeMethodHook(SOURCE) {
+                private val targetUidScope = VpnHideTargetUidScope()
+
                 override fun beforeHook(param: SafeMethodHook.HookParam) {
                     val nri = param.args[0] ?: return
                     val uid = helper.getAsUid(nri)
-                    VpnHideContext.setTargetUid(uid)
-                    if (!VpnSanitizer.shouldHide(uid)) return
-                    val networkAgent = param.args[1]
-                    if (networkAgent != null && helper.isVpnNai(networkAgent)) {
-                        val underlying = helper.getUnderlyingNai(param.thisObject, uid)
-                        if (underlying != null) {
-                            param.args[1] = underlying
+                    targetUidScope.enter(uid) {
+                        if (!VpnSanitizer.shouldHide(uid)) return@enter
+                        val networkAgent = param.args[1]
+                        if (networkAgent != null && helper.isVpnNai(networkAgent)) {
+                            val underlying = helper.getUnderlyingNai(param.thisObject, uid)
+                            if (underlying != null) {
+                                param.args[1] = underlying
+                            }
                         }
                     }
-                    
                 }
 
                 override fun afterHook(param: SafeMethodHook.HookParam) {
-                    VpnHideContext.clear()
+                    targetUidScope.restore()
                 }
             },
         )
@@ -527,15 +588,18 @@ class HookConnectivityManagerRequestNetwork(private val helper: ConnectivityServ
             Bundle::class.java,
             Int::class.javaPrimitiveType,
             object : SafeMethodHook(SOURCE) {
+                private val targetUidScope = VpnHideTargetUidScope()
+
                 override fun beforeHook(param: SafeMethodHook.HookParam) {
                     val nri = param.args[0] ?: return
                     val uid = helper.getAsUid(nri)
-                    VpnHideContext.setTargetUid(uid)
-                    if (!VpnSanitizer.shouldHide(uid)) return
+                    targetUidScope.enter(uid) {
+                        if (!VpnSanitizer.shouldHide(uid)) return@enter
+                    }
                 }
 
                 override fun afterHook(param: SafeMethodHook.HookParam) {
-                    VpnHideContext.clear()
+                    targetUidScope.restore()
                 }
             },
         )
@@ -550,23 +614,25 @@ class HookConnectivityManagerRequestNetwork(private val helper: ConnectivityServ
             naiClass,
             Int::class.javaPrimitiveType,
             object : SafeMethodHook(SOURCE) {
+                private val targetUidScope = VpnHideTargetUidScope()
+
                 override fun beforeHook(param: SafeMethodHook.HookParam) {
                     val nri = param.args[0] ?: return
                     val uid = helper.getAsUid(nri)
-                    VpnHideContext.setTargetUid(uid)
-                    if (!VpnSanitizer.shouldHide(uid)) return
-                    val networkAgent = param.args[1]
-                    if (networkAgent != null && helper.isVpnNai(networkAgent)) {
-                        val underlying = helper.getUnderlyingNai(param.thisObject, uid)
-                        if (underlying != null) {
-                            param.args[1] = underlying
+                    targetUidScope.enter(uid) {
+                        if (!VpnSanitizer.shouldHide(uid)) return@enter
+                        val networkAgent = param.args[1]
+                        if (networkAgent != null && helper.isVpnNai(networkAgent)) {
+                            val underlying = helper.getUnderlyingNai(param.thisObject, uid)
+                            if (underlying != null) {
+                                param.args[1] = underlying
+                            }
                         }
                     }
-                    
                 }
 
                 override fun afterHook(param: SafeMethodHook.HookParam) {
-                    VpnHideContext.clear()
+                    targetUidScope.restore()
                 }
             },
         )

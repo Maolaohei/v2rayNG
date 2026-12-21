@@ -11,6 +11,7 @@ import androidx.compose.ui.text.font.FontWeight
 import com.v2ray.ang.ui.compose.extendedColors
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,12 +60,12 @@ import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.ui.base.HelperBaseComponentActivity
 import com.v2ray.ang.ui.compose.AppDropdownMenuItems
 import com.v2ray.ang.ui.compose.AppTopBar
-import com.v2ray.ang.ui.compose.ItemDivider
 import com.v2ray.ang.ui.compose.NavigationBarsBottomPadding
 import com.v2ray.ang.ui.compose.ReorderableListItem
 import com.v2ray.ang.ui.compose.SelectListDialog
 import com.v2ray.ang.ui.compose.SettingsListItem
 import com.v2ray.ang.ui.compose.colorFabActive
+import com.v2ray.ang.ui.compose.appPageBackground
 import com.v2ray.ang.ui.compose.verticalScrollbar
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
@@ -225,6 +226,7 @@ fun RoutingSettingScreen(
 
     Scaffold(
         modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentWindowInsets = if (showTopBar) {
             ScaffoldDefaults.contentWindowInsets
         } else {
@@ -244,60 +246,80 @@ fun RoutingSettingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .appPageBackground()
                 .verticalScrollbar(lazyListState),
-            contentPadding = NavigationBarsBottomPadding()
+            contentPadding = PaddingValues(bottom = 28.dp),
         ) {
-            // Domain strategy and the add/import actions share one row, both in the
-            // standalone activity and in the embedded Main tab: no separate action row,
-            // no "Routing Rule Settings" header and no separator before the list.
             item(key = "domain_strategy") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
                 ) {
-                    SettingsListItem(
-                        title = stringResource(R.string.routing_settings_domain_strategy),
-                        entries = domainStrategies,
-                        values = domainStrategies,
-                        selectedValue = domainStrategy,
-                        onSelected = { onDomainStrategySelected(it) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    com.v2ray.ang.ui.compose.AppSectionLabel(R.string.routing_settings_section_general)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ) {
                     Row(
-                        modifier = Modifier.padding(end = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onAddRule) {
-                            Icon(
-                                painterResource(R.drawable.ic_add_24dp),
-                                contentDescription = stringResource(R.string.acc_add_rule)
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showMenu = true }) {
+                        SettingsListItem(
+                            title = stringResource(R.string.routing_settings_domain_strategy),
+                            entries = domainStrategies,
+                            values = domainStrategies,
+                            selectedValue = domainStrategy,
+                            onSelected = { onDomainStrategySelected(it) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(
+                            modifier = Modifier.padding(end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onAddRule) {
                                 Icon(
-                                    painterResource(R.drawable.ic_more_vert_24dp),
-                                    contentDescription = stringResource(R.string.acc_more)
+                                    painterResource(R.drawable.ic_add_24dp),
+                                    contentDescription = stringResource(R.string.acc_add_rule),
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showMenu,
-                                onDismissRequest = { showMenu = false },
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ) {
-                                AppDropdownMenuItems(RoutingMenuAction.entries, { it.labelRes }) { action ->
-                                    showMenu = false
-                                    when (action) {
-                                        RoutingMenuAction.ImportPredefined -> showPresetDialog = true
-                                        RoutingMenuAction.ImportClipboard -> onImportClipboard()
-                                        RoutingMenuAction.ImportQRCode -> onImportQRcode()
-                                        RoutingMenuAction.ExportClipboard -> onExportClipboard()
+                            Box {
+                                IconButton(onClick = { showMenu = true }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_more_vert_24dp),
+                                        contentDescription = stringResource(R.string.acc_more)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMenu,
+                                    onDismissRequest = { showMenu = false },
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ) {
+                                    AppDropdownMenuItems(RoutingMenuAction.entries, { it.labelRes }) { action ->
+                                        showMenu = false
+                                        when (action) {
+                                            RoutingMenuAction.ImportPredefined -> showPresetDialog = true
+                                            RoutingMenuAction.ImportClipboard -> onImportClipboard()
+                                            RoutingMenuAction.ImportQRCode -> onImportQRcode()
+                                            RoutingMenuAction.ExportClipboard -> onExportClipboard()
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    }
                 }
+            }
+
+            item(key = "rules_section") {
+                com.v2ray.ang.ui.compose.AppSectionLabel(
+                    stringResource(R.string.routing_settings_section_rules_count, rulesets.size)
+                )
             }
 
             itemsIndexed(
@@ -307,7 +329,18 @@ fun RoutingSettingScreen(
                 ReorderableItem(reorderableState, key = ruleset.id) { isDragging ->
                     ReorderableListItem(
                         scope = this,
-                        isDragging = isDragging
+                        isDragging = isDragging,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = MaterialTheme.shapes.large,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = if (ruleset.enabled == true) {
+                            androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                            )
+                        } else {
+                            null
+                        },
                     ) {
                         RoutingRulesetItem(
                             ruleset = ruleset,
@@ -318,7 +351,16 @@ fun RoutingSettingScreen(
                             }
                         )
                     }
-                    ItemDivider()
+                }
+            }
+            if (rulesets.isEmpty()) {
+                item(key = "rules_empty") {
+                    Text(
+                        text = stringResource(R.string.routing_settings_section_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
+                    )
                 }
             }
         }
@@ -355,7 +397,7 @@ private fun RoutingRulesetItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Outbound direction accent bar
@@ -372,7 +414,7 @@ private fun RoutingRulesetItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = ruleset.remarks ?: "",
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

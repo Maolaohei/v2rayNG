@@ -17,6 +17,7 @@ import com.v2ray.ang.core.LauncherManager
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.enums.PermissionType
+import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.extension.toast
 import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.extension.toastSuccess
@@ -25,6 +26,7 @@ import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.handler.SubscriptionInfoParser
+import com.v2ray.ang.root.RootManager
 import com.v2ray.ang.ui.AboutActivity
 import com.v2ray.ang.ui.backup.BackupActivity
 import com.v2ray.ang.ui.base.HelperBaseComponentActivity
@@ -51,10 +53,13 @@ import com.v2ray.ang.ui.userasset.UserAssetActivity
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : HelperBaseComponentActivity() {
+
+    private enum class VpnConsentPurpose { START_SERVICE, SWITCH_MODE }
 
     private val mainViewModel: MainViewModel by viewModels {
         MainViewModel.Factory(application, MainRepository(application as AngApplication))
@@ -62,8 +67,26 @@ class MainActivity : HelperBaseComponentActivity() {
 
     private val requestVpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (it.resultCode == RESULT_OK) startV2Ray()
+            val purpose = pendingVpnPurpose
+            pendingVpnPurpose = null
+            val granted = it.resultCode == RESULT_OK
+            when (purpose) {
+                VpnConsentPurpose.START_SERVICE -> if (granted) startV2Ray()
+                VpnConsentPurpose.SWITCH_MODE -> {
+                    if (granted) {
+                        applyRunMode(RunMode.VPN)
+                    } else {
+                        mainViewModel.setModeSwitchState(false)
+                        mainViewModel.updateRunMode(SettingsManager.getRunMode())
+                    }
+                }
+                null -> Unit
+            }
         }
+
+    private var pendingVpnPurpose: VpnConsentPurpose? = null
+    private var modeSwitchJob: Job? = null
+    private var startServiceJob: Job? = null
 
     private val profileEditorLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -85,18 +108,50 @@ class MainActivity : HelperBaseComponentActivity() {
 
     private val settingsActivityLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            val restartService = SettingsChangeManager.consumeRestartService()
-            val refreshGroups = SettingsChangeManager.consumeSetupGroupTab()
-            mainViewModel.refreshUiSettings()
-            if (refreshGroups) mainViewModel.onAction(MainAction.RefreshGroups)
-            if (restartService) LauncherManager.restartService(this)
+            applyPendingUiSettings()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingVpnPurpose = savedInstanceState?.getString(KEY_VPN_PURPOSE)
+            ?.let { name -> VpnConsentPurpose.entries.firstOrNull { it.name == name } }
         mainViewModel.onAction(MainAction.Initialize)
+        mainViewModel.updateRunMode(SettingsManager.getRunMode())
+        if (pendingVpnPurpose == VpnConsentPurpose.SWITCH_MODE) {
+            mainViewModel.setModeSwitchState(true, RunMode.VPN)
+        }
 
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingVpnPurpose?.let { outState.putString(KEY_VPN_PURPOSE, it.name) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!mainViewModel.uiState.value.isSwitchingMode) {
+            mainViewModel.updateRunMode(SettingsManager.getRunMode())
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            // Embedded settings live inside the More tab and have no Activity result.
+            // Flush their pending restart/group refresh when the UI leaves the foreground.
+            applyPendingUiSettings()
+        }
+    }
+
+    override fun onDestroy() {
+        modeSwitchJob?.cancel()
+        startServiceJob?.cancel()
+        if (pendingVpnPurpose != VpnConsentPurpose.SWITCH_MODE) {
+            mainViewModel.setModeSwitchState(false)
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -120,6 +175,12 @@ class MainActivity : HelperBaseComponentActivity() {
                     MainAction.ImportConfigLocal -> importConfigLocal()
                     is MainAction.ImportManually -> importManually(action.type)
                     MainAction.RestartService -> LauncherManager.restartServiceOrStart(this, ::requestServiceStart)
+                    MainAction.RetryServiceStart -> {
+                        mainViewModel.clearStartError()
+                        requestServiceStart()
+                    }
+                    MainAction.DismissStartError -> mainViewModel.clearStartError()
+                    is MainAction.SelectRunMode -> requestRunMode(action.mode)
                     MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
                     is MainAction.SelectServer -> setSelectServer(action.guid)
                     is MainAction.EditServer -> editServer(action.guid, action.profile)
@@ -129,8 +190,22 @@ class MainActivity : HelperBaseComponentActivity() {
                     else -> mainViewModel.onAction(action)
                 }
             },
-            onNavigate = { route -> navigateTo(route) },
+            onMoreSettingsClosed = {
+                // Let rememberMmkv collectors persist a just-tapped control before consuming.
+                lifecycleScope.launch {
+                    kotlinx.coroutines.yield()
+                    applyPendingUiSettings()
+                }
+            },
         )
+    }
+
+    private fun applyPendingUiSettings() {
+        val restartService = SettingsChangeManager.consumeRestartService()
+        val refreshGroups = SettingsChangeManager.consumeSetupGroupTab()
+        mainViewModel.refreshUiSettings()
+        if (refreshGroups) mainViewModel.onAction(MainAction.RefreshGroups)
+        if (restartService) LauncherManager.restartService(this)
     }
 
     private fun shareToClipboard(guid: String): Boolean =
@@ -152,28 +227,6 @@ class MainActivity : HelperBaseComponentActivity() {
         Utils.openUri(this, safeUrl)
     }
 
-    private fun navigateTo(destination: MainDestination) {
-        val intent = when (destination) {
-            MainDestination.Subscriptions -> Intent(this, SubSettingActivity::class.java)
-            MainDestination.PerAppProxy -> Intent(this, PerAppProxyActivity::class.java)
-            MainDestination.Routing -> Intent(this, RoutingSettingActivity::class.java)
-            MainDestination.UserAssets -> Intent(this, UserAssetActivity::class.java)
-            MainDestination.Settings -> Intent(this, SettingsActivity::class.java)
-            MainDestination.Logcat -> Intent(this, LogcatActivity::class.java)
-            MainDestination.CheckUpdate -> Intent(this, CheckUpdateActivity::class.java)
-            MainDestination.BackupRestore -> Intent(this, BackupActivity::class.java)
-            MainDestination.About -> Intent(this, AboutActivity::class.java)
-            MainDestination.Promotion -> {
-                Utils.openUri(
-                    this,
-                    "${Utils.decode(AppConfig.APP_PROMOTION_URL)}?t=${System.currentTimeMillis()}"
-                )
-                return
-            }
-        }
-        settingsActivityLauncher.launch(intent)
-    }
-
     private fun handleFabAction() {
         if (mainViewModel.uiState.value.isRunning) {
             LauncherManager.stopService(this)
@@ -183,12 +236,92 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun requestServiceStart() {
-        if (!SettingsManager.isVpnMode()) {
-            startV2Ray()
+        if (mainViewModel.uiState.value.isSwitchingMode) return
+        when (mainViewModel.uiState.value.runMode.prerequisite) {
+            com.v2ray.ang.enums.RunModePrerequisite.NONE -> startV2Ray()
+            com.v2ray.ang.enums.RunModePrerequisite.VPN_CONSENT -> {
+                val intent = VpnService.prepare(this)
+                if (intent == null) {
+                    startV2Ray()
+                } else {
+                    pendingVpnPurpose = VpnConsentPurpose.START_SERVICE
+                    requestVpnPermission.launch(intent)
+                }
+            }
+            com.v2ray.ang.enums.RunModePrerequisite.ROOT_ACCESS -> {
+                if (startServiceJob?.isActive == true) return
+                startServiceJob = lifecycleScope.launch {
+                    val granted = withContext(Dispatchers.IO) { RootManager.refresh() }
+                    if (granted) {
+                        startV2Ray()
+                    } else {
+                        toastError(R.string.toast_root_mode_unavailable)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestRunMode(target: RunMode) {
+        val state = mainViewModel.uiState.value
+        if (state.isSwitchingMode || target == SettingsManager.getRunMode()) return
+        when (target.prerequisite) {
+            com.v2ray.ang.enums.RunModePrerequisite.NONE -> applyRunMode(target)
+            com.v2ray.ang.enums.RunModePrerequisite.ROOT_ACCESS -> {
+                mainViewModel.setModeSwitchState(true, target)
+                modeSwitchJob?.cancel()
+                modeSwitchJob = lifecycleScope.launch {
+                    val granted = withContext(Dispatchers.IO) { RootManager.refresh() }
+                    if (granted) {
+                        applyRunMode(target)
+                    } else {
+                        mainViewModel.setModeSwitchState(false)
+                        mainViewModel.updateRunMode(SettingsManager.getRunMode())
+                        toastError(R.string.toast_root_mode_unavailable)
+                    }
+                }
+            }
+            com.v2ray.ang.enums.RunModePrerequisite.VPN_CONSENT -> {
+                val intent = try {
+                    VpnService.prepare(this)
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Failed to prepare VPN consent", e)
+                    toastError(R.string.toast_failure)
+                    return
+                }
+                if (intent == null) {
+                    applyRunMode(target)
+                } else {
+                    mainViewModel.setModeSwitchState(true, target)
+                    pendingVpnPurpose = VpnConsentPurpose.SWITCH_MODE
+                    try {
+                        requestVpnPermission.launch(intent)
+                    } catch (e: Exception) {
+                        pendingVpnPurpose = null
+                        mainViewModel.setModeSwitchState(false)
+                        LogUtil.e(AppConfig.TAG, "Failed to request VPN consent", e)
+                        toastError(R.string.toast_failure)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Commits an already-authorized mode exactly once and restarts a live core if needed. */
+    private fun applyRunMode(target: RunMode) {
+        val previous = SettingsManager.getRunMode()
+        mainViewModel.setModeSwitchState(false)
+        if (previous == target) {
+            mainViewModel.updateRunMode(previous)
             return
         }
-        val intent = VpnService.prepare(this)
-        if (intent == null) startV2Ray() else requestVpnPermission.launch(intent)
+        SettingsManager.setRunMode(target)
+        mainViewModel.updateRunMode(target)
+        mainViewModel.clearStartError()
+        if (mainViewModel.uiState.value.isRunning) {
+            toast(R.string.home_mode_switch_restart)
+            LauncherManager.restartService(this)
+        }
     }
 
     private fun handleLayoutTestClick() {
@@ -207,6 +340,10 @@ class MainActivity : HelperBaseComponentActivity() {
             checkAndRequestPermission(PermissionType.ACCESS_LOCAL_NETWORK) {}
         }
         LauncherManager.startService(this)
+    }
+
+    companion object {
+        private const val KEY_VPN_PURPOSE = "main_vpn_consent_purpose"
     }
 
     private fun importManually(createConfigType: Int) {
