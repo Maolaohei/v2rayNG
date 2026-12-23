@@ -464,7 +464,10 @@ object CoreConfigManager {
         v2rayConfig.fakedns = null
         v2rayConfig.stats = null
         v2rayConfig.policy = null
-        v2rayConfig.outbounds.forEach { key -> key.mux = null }
+        // xdrive outbounds keep their mux: Xray-core refuses to load them without Mux.
+        v2rayConfig.outbounds
+            .filter { it.streamSettings?.network != NetworkType.XDRIVE.type }
+            .forEach { key -> key.settings?.multiplex = null }
     }
 
     /**
@@ -692,7 +695,6 @@ object CoreConfigManager {
                     tag = "dns-out",
                     settings = null,
                     streamSettings = null,
-                    mux = null
                 )
             )
         }
@@ -730,7 +732,6 @@ object CoreConfigManager {
                     tag = "dns-out",
                     settings = null,
                     streamSettings = null,
-                    mux = null
                 )
             )
         }
