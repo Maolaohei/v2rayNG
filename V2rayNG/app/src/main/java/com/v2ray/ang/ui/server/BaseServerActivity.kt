@@ -1,6 +1,7 @@
 package com.v2ray.ang.ui.server
 
 import android.os.Bundle
+import android.content.Context
 import android.view.WindowManager.LayoutParams
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -359,36 +360,7 @@ abstract class BaseServerActivity : BaseComponentActivity() {
                     { state.pinnedCA256 = it }
                 )
                 Button(
-                    onClick = {
-                        if (state.address.isBlank()) {
-                            context.toast(R.string.server_lab_address)
-                            return@Button
-                        }
-                        if (
-                            state.configType != EConfigType.HYSTERIA2 &&
-                            (state.port.toIntOrNull() ?: 0) <= 0
-                        ) {
-                            context.toast(R.string.server_lab_port)
-                            return@Button
-                        }
-                        val temp = buildProfileItem()
-                        scope.launch {
-                            state.isFetchingCert = true
-                            try {
-                                val sha256 = withContext(Dispatchers.IO) {
-                                    CertificateFingerprintManager.fetchForManualFill(temp)
-                                }
-                                if (sha256.isNullOrBlank()) {
-                                    context.toast(R.string.toast_fetch_cert_sha256_failed)
-                                } else {
-                                    state.pinnedCA256 = sha256
-                                    context.toastSuccess(R.string.toast_fetch_cert_sha256_success)
-                                }
-                            } finally {
-                                state.isFetchingCert = false
-                            }
-                        }
-                    },
+                    onClick = { fetchCertificateFingerprint(buildProfileItem(), state, scope, context) },
                     enabled = !state.isFetchingCert,
                     modifier = Modifier.padding(start = 16.dp).then(LocalEditorFocus.current?.target() ?: Modifier)
                 ) {
@@ -487,6 +459,44 @@ abstract class BaseServerActivity : BaseComponentActivity() {
         }
         return true
     }
+
+    protected fun fetchCertificateFingerprint(
+        temp: ProfileItem,
+        state: ServerUiState,
+        scope: CoroutineScope,
+        context: Context
+    ) {
+        if (state.address.isBlank()) {
+            context.toast(R.string.server_lab_address)
+            return
+        }
+        if (state.configType != EConfigType.HYSTERIA2 && (state.port.toIntOrNull() ?: 0) <= 0) {
+            context.toast(R.string.server_lab_port)
+            return
+        }
+        scope.launch {
+            state.isFetchingCert = true
+            try {
+                val sha256 = withContext(Dispatchers.IO) {
+                    CertificateFingerprintManager.fetchForManualFill(temp)
+                }
+                if (!state.matchesFingerprintRequest(temp)) return@launch
+                if (sha256.isNullOrBlank()) {
+                    context.toast(R.string.toast_fetch_cert_sha256_failed)
+                } else {
+                    state.pinnedCA256 = sha256
+                    context.toastSuccess(R.string.toast_fetch_cert_sha256_success)
+                }
+            } finally {
+                state.isFetchingCert = false
+            }
+        }
+    }
+
+    private fun ServerUiState.matchesFingerprintRequest(request: ProfileItem): Boolean =
+        address == request.server && port == request.serverPort && sni == request.sni &&
+            streamSecurity == request.security && pinnedCA256 == request.pinnedCA256 &&
+            (configType != EConfigType.MASQUE || alpn == request.alpn)
 
     @Composable
     protected fun ServerEditorScaffold(
