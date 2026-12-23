@@ -322,6 +322,7 @@ class SpeedtestManagerTest {
             handle.cancel()
             handle.cancel()
             assertTrue(done.await(5, TimeUnit.SECONDS))
+            worker.join(5_000)
 
             assertInstanceOf(CancellationException::class.java, outcome.get())
             assertEquals(1, lookupCloseCount.get())
