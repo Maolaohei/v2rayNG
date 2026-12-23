@@ -13,6 +13,7 @@ import com.v2ray.ang.AppConfig.WIREGUARD_LOCAL_ADDRESS_V4
 import com.v2ray.ang.AppConfig.WIREGUARD_LOCAL_ADDRESS_V6
 import com.v2ray.ang.AppConfig.WIREGUARD_LOCAL_MTU
 import com.v2ray.ang.AppConfig.WIREGUARD_LOCAL_REMOTE_DNS
+import com.v2ray.ang.core.XhttpH2Options
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.enums.NetworkType
@@ -54,6 +55,8 @@ class ServerUiState(
     path: String = "",
     headers: String = "",
     xhttpExtra: String = "",
+    h2Browser: String = "",
+    streamChunkPolicy: String = "",
     finalMask: String = "",
     seed: String = "",
     kcpMtu: String = "",
@@ -107,6 +110,8 @@ class ServerUiState(
     var path by mutableStateOf(path)
     var headers by mutableStateOf(headers)
     var xhttpExtra by mutableStateOf(xhttpExtra)
+    var h2Browser by mutableStateOf(h2Browser)
+    var streamChunkPolicy by mutableStateOf(streamChunkPolicy)
     var finalMask by mutableStateOf(finalMask)
     var seed by mutableStateOf(seed)
     var kcpMtu by mutableStateOf(kcpMtu)
@@ -139,6 +144,13 @@ class ServerUiState(
         val isWireguard = configType == EConfigType.WIREGUARD
         val isMasque = configType == EConfigType.MASQUE
         val isHysteria2 = configType == EConfigType.HYSTERIA2
+        val normalizedH2Browser = XhttpH2Options.normalizeH2Browser(h2Browser)
+        val normalizedStreamChunkPolicy = XhttpH2Options.normalizeStreamChunkPolicy(streamChunkPolicy)
+        val mergedXhttpExtra = XhttpH2Options.persistEditor(
+            xhttpExtra,
+            normalizedH2Browser,
+            normalizedStreamChunkPolicy
+        )
 
         return initialConfig.copy(
             configType = configType,
@@ -181,7 +193,9 @@ class ServerUiState(
             host = host,
             path = path,
             headers = if (isMasque) headers.nullIfBlank() else null,
-            xhttpExtra = xhttpExtra.nullIfBlank(),
+            xhttpExtra = mergedXhttpExtra,
+            h2Browser = normalizedH2Browser,
+            streamChunkPolicy = normalizedStreamChunkPolicy,
             finalMask = finalMask.nullIfBlank(),
             seed = seed.nullIfBlank(),
             kcpMtu = kcpMtu.toIntOrNull(),
@@ -208,15 +222,15 @@ class ServerUiState(
     // Preserve temporarily hidden fields without changing what a permanent save writes.
     private fun draftSnapshot() = toProfileItem(ProfileItem.create(configType)).also { draft ->
         if (draft.publicKey == null) draft.publicKey = publicKeyReality
-        draft.xhttpExtra = xhttpExtra
         draft.browserDialerMode = browserDialerMode
     }
 
     companion object {
         fun fromProfileItem(
             initialConfig: ProfileItem
-        ): ServerUiState =
-            ServerUiState(
+        ): ServerUiState {
+            val storedOptions = XhttpH2Options.extract(initialConfig.xhttpExtra)
+            return ServerUiState(
                 configType = initialConfig.configType,
                 remarks = initialConfig.remarks,
                 address = initialConfig.server ?: "",
@@ -251,6 +265,9 @@ class ServerUiState(
                 path = initialConfig.path ?: "",
                 headers = initialConfig.headers ?: "",
                 xhttpExtra = initialConfig.xhttpExtra ?: "",
+                h2Browser = XhttpH2Options.normalizeH2Browser(initialConfig.h2Browser) ?: storedOptions.h2Browser ?: "",
+                streamChunkPolicy = XhttpH2Options.normalizeStreamChunkPolicy(initialConfig.streamChunkPolicy)
+                    ?: storedOptions.streamChunkPolicy ?: "",
                 finalMask = initialConfig.finalMask ?: "",
                 seed = initialConfig.seed ?: "",
                 kcpMtu = initialConfig.kcpMtu?.toString() ?: "",
@@ -269,6 +286,7 @@ class ServerUiState(
                 verifyPeerCertByName = initialConfig.verifyPeerCertByName ?: "",
                 pinnedCA256 = initialConfig.pinnedCA256 ?: ""
             )
+        }
 
         fun from(
             initialConfig: ProfileItem

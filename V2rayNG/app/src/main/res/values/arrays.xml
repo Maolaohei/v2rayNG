@@ -191,6 +191,19 @@
         <item>stream-one</item>
     </string-array>
 
+    <string-array name="xhttp_h2_browser" translatable="false">
+        <item>auto</item>
+        <item>chromium</item>
+        <item>firefox</item>
+        <item>golang</item>
+    </string-array>
+
+    <string-array name="xhttp_stream_chunk_policy" translatable="false">
+        <item>auto</item>
+        <item>full</item>
+        <item>chromium</item>
+    </string-array>
+
     <string-array name="vpn_bypass_lan_value" translatable="false">
         <item>0</item>
         <item>1</item>

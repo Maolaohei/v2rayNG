@@ -91,6 +91,8 @@ abstract class BaseServerActivity : BaseComponentActivity() {
             kcpHeaderOptions = stringArrayResource(R.array.header_type_kcp_and_quic).toList(),
             grpcModeOptions = stringArrayResource(R.array.mode_type_grpc).toList(),
             xhttpModeOptions = stringArrayResource(R.array.xhttp_mode).toList(),
+            h2BrowserOptions = stringArrayResource(R.array.xhttp_h2_browser).toList(),
+            streamChunkPolicyOptions = stringArrayResource(R.array.xhttp_stream_chunk_policy).toList(),
             streamSecurityOptions = stringArrayResource(R.array.streamsecurityxs).toList(),
             uTlsOptions = stringArrayResource(R.array.streamsecurity_utls).toList(),
             alpnOptions = stringArrayResource(R.array.streamsecurity_alpn).toList(),
@@ -103,6 +105,8 @@ abstract class BaseServerActivity : BaseComponentActivity() {
         val kcpHeaderOptions: List<String>,
         val grpcModeOptions: List<String>,
         val xhttpModeOptions: List<String>,
+        val h2BrowserOptions: List<String>,
+        val streamChunkPolicyOptions: List<String>,
         val streamSecurityOptions: List<String>,
         val uTlsOptions: List<String>,
         val alpnOptions: List<String>,
@@ -230,6 +234,22 @@ abstract class BaseServerActivity : BaseComponentActivity() {
                     stringResource(R.string.server_lab_xhttp_extra),
                     state.xhttpExtra,
                     { state.xhttpExtra = it }
+                )
+                FormDropdownField(
+                    label = stringResource(R.string.server_lab_xhttp_h2_browser),
+                    value = state.h2Browser,
+                    options = options.h2BrowserOptions,
+                    onValueChange = { state.h2Browser = it },
+                    placeholder = stringResource(R.string.server_lab_xhttp_auto),
+                    supportingText = stringResource(R.string.server_lab_xhttp_h2_browser_hint)
+                )
+                FormDropdownField(
+                    label = stringResource(R.string.server_lab_xhttp_stream_chunk_policy),
+                    value = state.streamChunkPolicy,
+                    options = options.streamChunkPolicyOptions,
+                    onValueChange = { state.streamChunkPolicy = it },
+                    placeholder = stringResource(R.string.server_lab_xhttp_auto),
+                    supportingText = stringResource(R.string.server_lab_xhttp_stream_chunk_policy_hint)
                 )
             }
             if (state.network == NetworkType.KCP.type) {

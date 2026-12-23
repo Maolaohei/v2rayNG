@@ -21,6 +21,8 @@ import com.v2ray.ang.util.Utils
  */
 object CoreOutboundBuilder {
 
+    private const val DEFAULT_XHTTP_FINGERPRINT = "chrome"
+
     /** Dispatches a profile to protocol-specific outbound builder. */
     fun convert(profileItem: ProfileItem): OutboundBean? {
         val outbound = when (profileItem.configType) {
@@ -537,7 +539,16 @@ object CoreOutboundBuilder {
                 sni = host
                 xhttpSetting.path = path ?: "/"
                 xhttpSetting.mode = xhttpMode
-                xhttpSetting.extra = JsonUtil.parseString(xhttpExtra)
+                val security = profileItem.security.orEmpty()
+                val tlsEnabled = security.equals(AppConfig.TLS, ignoreCase = true) ||
+                    security.equals(AppConfig.REALITY, ignoreCase = true)
+                xhttpSetting.extra = XhttpH2Options.buildOutboundExtra(
+                    extra = xhttpExtra,
+                    h2Browser = profileItem.h2Browser,
+                    streamChunkPolicy = profileItem.streamChunkPolicy,
+                    fingerprint = profileItem.fingerPrint,
+                    tlsEnabled = tlsEnabled
+                )
                 streamSettings.xhttpSettings = xhttpSetting
             }
 
@@ -682,10 +693,12 @@ object CoreOutboundBuilder {
 
         streamSettings.security = streamSecurity.nullIfBlank()
         if (streamSettings.security == null) return
+        val fingerprint = profileItem.fingerPrint.nullIfBlank()
+            ?: DEFAULT_XHTTP_FINGERPRINT.takeIf { streamSettings.network.equals(NetworkType.XHTTP.type, true) }
         val tlsSetting = OutboundBean.StreamSettingsBean.TlsSettingsBean(
             allowInsecure = allowInsecure,
             serverName = sni.nullIfBlank(),
-            fingerprint = profileItem.fingerPrint.nullIfBlank(),
+            fingerprint = fingerprint,
             alpn = profileItem.alpn?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.takeIf { !it.isNullOrEmpty() },
             echConfigList = profileItem.echConfigList.nullIfBlank(),
             verifyPeerCertByName = profileItem.verifyPeerCertByName.nullIfBlank(),

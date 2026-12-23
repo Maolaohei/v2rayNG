@@ -37,6 +37,8 @@ data class ProfileItem(
     var authority: String? = null,
     var xhttpMode: String? = null,
     var xhttpExtra: String? = null,
+    var h2Browser: String? = null,
+    var streamChunkPolicy: String? = null,
     var finalMask: String? = null,
 
     var security: String? = null,

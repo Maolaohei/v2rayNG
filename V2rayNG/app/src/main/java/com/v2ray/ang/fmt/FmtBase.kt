@@ -1,6 +1,7 @@
 package com.v2ray.ang.fmt
 
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.XhttpH2Options
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.NetworkType
 import com.v2ray.ang.extension.nullIfBlank
@@ -70,6 +71,10 @@ open class FmtBase {
         config.authority = queryParam["authority"]
         config.xhttpMode = queryParam["mode"]
         config.xhttpExtra = queryParam["extra"]
+        XhttpH2Options.extract(config.xhttpExtra).let {
+            config.h2Browser = it.h2Browser
+            config.streamChunkPolicy = it.streamChunkPolicy
+        }
         config.finalMask = queryParam["fm"]
 
         config.security = queryParam["security"]
@@ -149,7 +154,11 @@ open class FmtBase {
                 config.host?.nullIfBlank()?.let { dicQuery["host"] = it }
                 config.path?.nullIfBlank()?.let { dicQuery["path"] = it }
                 config.xhttpMode?.nullIfBlank()?.let { dicQuery["mode"] = it }
-                config.xhttpExtra?.nullIfBlank()?.let { dicQuery["extra"] = it }
+                XhttpH2Options.mergeExplicit(
+                    config.xhttpExtra,
+                    config.h2Browser,
+                    config.streamChunkPolicy
+                )?.nullIfBlank()?.let { dicQuery["extra"] = it }
             }
 
             NetworkType.HTTP, NetworkType.H2 -> {

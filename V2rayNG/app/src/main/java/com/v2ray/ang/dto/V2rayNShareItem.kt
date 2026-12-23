@@ -1,5 +1,6 @@
 package com.v2ray.ang.dto
 
+import com.v2ray.ang.core.XhttpH2Options
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.BalancerStrategyType
 import com.v2ray.ang.enums.EConfigType
@@ -100,6 +101,7 @@ data class V2rayNShareItem(
                 "raw" -> "tcp"
                 else -> NetworkType.fromString(Network).type
             }
+        val xhttpOptions = XhttpH2Options.extract(TransportExtraObj?.XhttpExtra)
         val profile = ProfileItem(
             configType = configType,
             remarks = Remarks.orEmpty(),
@@ -129,6 +131,8 @@ data class V2rayNShareItem(
             authority = TransportExtraObj?.GrpcAuthority,
             xhttpMode = TransportExtraObj?.XhttpMode,
             xhttpExtra = TransportExtraObj?.XhttpExtra,
+            h2Browser = xhttpOptions.h2Browser,
+            streamChunkPolicy = xhttpOptions.streamChunkPolicy,
             finalMask = Finalmask,
             security = StreamSecurity,
             sni = Sni,
