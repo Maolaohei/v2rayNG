@@ -3,6 +3,7 @@ package com.v2ray.ang.ui.userasset
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.dto.GitHubRelease
 import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.dto.entities.AssetUrlCache
 import com.v2ray.ang.dto.entities.AssetUrlItem
@@ -10,6 +11,8 @@ import com.v2ray.ang.extension.concatUrl
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.ui.base.BaseViewModel
 import com.v2ray.ang.util.HttpUtil
+import com.v2ray.ang.util.HttpUtil.DownloadResult
+import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -162,8 +165,11 @@ class UserAssetViewModel(application: Application) : BaseViewModel(application) 
     private var reloadJob: Job? = null
     private val reloadLock = Any()
     private var reloadGeneration = 0L
+    @Volatile
+    private var geoFilesSource: String = ""
 
     fun reload(geoFilesSource: String, extDir: File): Job {
+        this.geoFilesSource = geoFilesSource
         synchronized(reloadLock) {
             reloadJob?.cancel()
             val generation = ++reloadGeneration
@@ -255,51 +261,67 @@ class UserAssetViewModel(application: Application) : BaseViewModel(application) 
         proxyPassword: String?
     ): GeoDownloadResult {
         val snapshot = uiState.value.assets
+        val source = geoFilesSource
+        val latest = if (source.isBlank()) "" else String.format(AppConfig.GITHUB_DOWNLOAD_URL, source)
+        val ports = if (httpPort == 0) listOf(0) else listOf(httpPort, 0)
+        fun requests(url: String) = ports.map {
+            UrlContentRequest(
+                url = url,
+                timeout = 15000,
+                httpPort = it,
+                proxyUsername = proxyUsername,
+                proxyPassword = proxyPassword
+            )
+        }
+
+        // A published release can be missing its assets. Look up the previous release only once per update.
+        val previousRelease by lazy(LazyThreadSafetyMode.NONE) {
+            if (latest.isEmpty()) null else {
+                val api = "https://api.github.com/repos/$source/releases?per_page=5"
+                requests(api).firstNotNullOfOrNull { request ->
+                    HttpUtil.getUrlContent(request)?.let { json ->
+                        JsonUtil.fromJsonSafe(json, Array<GitHubRelease>::class.java)
+                    }
+                }?.filterNot { it.prerelease }?.getOrNull(1)
+            }
+        }
         return runAssetDownloadBatch(snapshot, MAX_CONCURRENT_ASSET_DOWNLOADS) { cache ->
             val item = cache.assetUrl
-            val portsToTry = if (httpPort == 0) listOf(0) else listOf(httpPort, 0)
-            var downloaded = false
-            for (port in portsToTry) {
-                if (tryDownload(item, extDir, port, proxyUsername, proxyPassword)) {
-                    downloaded = true
-                    break
-                }
+            var result = tryDownload(item, extDir, requests(item.url))
+            if (result == DownloadResult.NotFound && latest.isNotEmpty() && item.locked == true &&
+                item.url == latest.concatUrl(item.remarks)
+            ) {
+                val url = previousRelease?.assets?.firstOrNull { it.name == item.remarks }?.browserDownloadUrl
+                if (url != null) result = tryDownload(item, extDir, requests(url))
             }
-            downloaded
+            result == DownloadResult.Success
         }
     }
 
     private suspend fun tryDownload(
         item: AssetUrlItem,
         extDir: File,
-        httpPort: Int,
-        proxyUsername: String? = null,
-        proxyPassword: String? = null
-    ): Boolean {
+        requests: List<UrlContentRequest>
+    ): DownloadResult {
         val targetTemp = File(extDir, item.remarks + "_temp")
         val target = File(extDir, item.remarks)
+        var result = DownloadResult.Failure
         try {
-            currentCoroutineContext().ensureActive()
-            val downloaded = HttpUtil.downloadToFile(
-                UrlContentRequest(
-                    url = item.url,
-                    timeout = 15000,
-                    httpPort = httpPort,
-                    proxyUsername = proxyUsername,
-                    proxyPassword = proxyPassword
-                ),
-                targetTemp
-            )
-            currentCoroutineContext().ensureActive()
-            if (!downloaded) {
-                targetTemp.delete()
-                return false
+            for (request in requests) {
+                currentCoroutineContext().ensureActive()
+                when (HttpUtil.downloadToFile(request, targetTemp)) {
+                    DownloadResult.Success -> {
+                        currentCoroutineContext().ensureActive()
+                        if (!replaceAssetFile(targetTemp, target)) {
+                            LogUtil.e(AppConfig.TAG, "Failed to replace geo file: ${item.remarks}")
+                            return DownloadResult.Failure
+                        }
+                        return DownloadResult.Success
+                    }
+                    DownloadResult.NotFound -> result = DownloadResult.NotFound
+                    DownloadResult.Failure -> Unit
+                }
             }
-            if (!replaceAssetFile(targetTemp, target)) {
-                LogUtil.e(AppConfig.TAG, "Failed to replace geo file: ${item.remarks}")
-                return false
-            }
-            return true
         } catch (e: CancellationException) {
             // Never publish a partial temp file after cancellation.
             targetTemp.delete()
@@ -307,8 +329,10 @@ class UserAssetViewModel(application: Application) : BaseViewModel(application) 
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to download geo file: ${item.remarks}", e)
             targetTemp.delete()
-            return false
+            return DownloadResult.Failure
         }
+        targetTemp.delete()
+        return result
     }
 
     internal fun replaceAssetFile(temp: File, target: File): Boolean {
