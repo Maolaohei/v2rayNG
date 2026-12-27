@@ -193,6 +193,11 @@ class MainActivity : HelperBaseComponentActivity() {
                         requestServiceStart()
                     }
                     MainAction.DismissStartError -> mainViewModel.clearStartError()
+                    is MainAction.ClearCertPin,
+                    is MainAction.UpdateCertPin -> {
+                        mainViewModel.onAction(action)
+                        LauncherManager.restartServiceOrStart(this, ::requestServiceStart)
+                    }
                     is MainAction.SelectRunMode -> requestRunMode(action.mode)
                     MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
                     is MainAction.SelectServer -> setSelectServer(action.guid)

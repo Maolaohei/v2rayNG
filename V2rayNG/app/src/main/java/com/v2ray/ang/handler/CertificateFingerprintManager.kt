@@ -14,6 +14,46 @@ import libv2ray.Libv2ray
 object CertificateFingerprintManager {
     private const val TIMEOUT_MS = 5000L
 
+    /** Pure result of comparing a configured pin with the certificate currently served. */
+    sealed interface CertPinCheck {
+        data object NotPinned : CertPinCheck
+        data object Match : CertPinCheck
+        data class Mismatch(val pinned: String, val actual: String) : CertPinCheck
+        /** The probe did not reach the server; never report a stale pin on a network error. */
+        data object Unavailable : CertPinCheck
+    }
+
+    /** Normalizes hex SHA-256 from either colon-separated or plain form. */
+    fun normalizeSha256(raw: String): String =
+        raw.trim().replace(":", "").replace(Regex("\\s+"), "").uppercase()
+
+    internal fun evaluatePin(pinned: String?, actual: String?): CertPinCheck {
+        val expected = pinned?.let(::normalizeSha256).orEmpty()
+        if (expected.isEmpty()) return CertPinCheck.NotPinned
+        val served = actual?.let(::normalizeSha256).orEmpty()
+        if (served.isEmpty()) return CertPinCheck.Unavailable
+        return if (expected == served) CertPinCheck.Match else CertPinCheck.Mismatch(expected, served)
+    }
+
+    /**
+     * Probes the live server with the same address/port/SNI as the profile and checks
+     * whether the configured certificate pin still matches. Used only for diagnostics
+     * and user guidance; it never changes the profile or overrides the core.
+     */
+    fun checkPin(profile: ProfileItem): CertPinCheck {
+        val pinned = profile.pinnedCA256?.takeIf { it.isNotBlank() } ?: return CertPinCheck.NotPinned
+        val request = buildRequest(profile) ?: return CertPinCheck.Unavailable
+        val alpn = profile.alpn.orEmpty().split(",").map { it.trim() }
+        val useQuic = profile.configType == EConfigType.HYSTERIA2 ||
+            (profile.configType == EConfigType.MASQUE && ("h2" !in alpn || "h3" in alpn))
+        val result = if (useQuic) {
+            fetch("quic", request) { Libv2ray.fetchQuicCertSha256(it) }
+        } else {
+            fetch("tls", request) { Libv2ray.fetchTlsCertSha256(it) }
+        }
+        return evaluatePin(pinned, result?.takeIf { it.error.isBlank() }?.sha256)
+    }
+
     fun fetchForManualFill(profile: ProfileItem): String? {
         val request = buildRequest(profile) ?: return null
         // alpn can be "h2,http/1.1" so need to split by parts

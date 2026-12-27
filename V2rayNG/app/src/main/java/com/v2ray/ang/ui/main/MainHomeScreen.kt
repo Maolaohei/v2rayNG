@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.v2ray.ang.R
+import com.v2ray.ang.dto.CertPinMismatch
 import com.v2ray.ang.core.LauncherManager
 import com.v2ray.ang.enums.RunMode
 import com.v2ray.ang.extension.toTrafficString
@@ -74,6 +75,7 @@ fun MainHomeScreen(
     isSwitchingMode: Boolean,
     pendingRunMode: RunMode?,
     startError: String?,
+    certPinMismatch: CertPinMismatch?,
     onAction: (MainAction) -> Unit,
     onOpenSubscriptions: () -> Unit,
     modifier: Modifier = Modifier,
@@ -271,6 +273,49 @@ fun MainHomeScreen(
                         }
                         TextButton(onClick = { onAction(MainAction.RetryServiceStart) }) {
                             Text(stringResource(R.string.home_error_retry))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (certPinMismatch != null) {
+            AppCard(
+                modifier = Modifier.padding(horizontal = AppPageHorizontalPadding, vertical = 4.dp),
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.home_cert_pin_mismatch_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.home_cert_pin_mismatch_body,
+                            shortHash(certPinMismatch.pinned),
+                            shortHash(certPinMismatch.actual),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onAction(MainAction.DismissCertPinMismatch) }) {
+                            Text(stringResource(R.string.home_error_dismiss))
+                        }
+                        TextButton(onClick = {
+                            onAction(MainAction.UpdateCertPin(certPinMismatch.guid, certPinMismatch.actual))
+                        }) {
+                            Text(stringResource(R.string.home_cert_pin_update))
+                        }
+                        TextButton(onClick = {
+                            onAction(MainAction.ClearCertPin(certPinMismatch.guid))
+                        }) {
+                            Text(stringResource(R.string.home_cert_pin_clear))
                         }
                     }
                 }
@@ -521,3 +566,6 @@ private fun parseStatusDetail(content: String?): String {
         if (isEmpty()) append(masked.trim())
     }
 }
+
+private fun shortHash(value: String): String =
+    if (value.length <= 16) value else "${value.take(8)}…${value.takeLast(8)}"

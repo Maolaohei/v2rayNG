@@ -1,6 +1,7 @@
 package com.v2ray.ang.ui.main
 
 import com.v2ray.ang.dto.ConnectionTestResult
+import com.v2ray.ang.dto.CertPinMismatch
 import com.v2ray.ang.dto.GroupMapItem
 import com.v2ray.ang.dto.LocateTarget
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -32,6 +33,7 @@ data class MainUiState(
     val isSwitchingMode: Boolean = false,
     val pendingRunMode: RunMode? = null,
     val lastStartError: String? = null,
+    val certPinMismatch: CertPinMismatch? = null,
     val shareQRCodeBitmap: android.graphics.Bitmap? = null
 )
 
@@ -162,6 +164,9 @@ sealed interface MainAction {
     data class SelectRunMode(val mode: RunMode) : MainAction
     data object RetryServiceStart : MainAction
     data object DismissStartError : MainAction
+    data object DismissCertPinMismatch : MainAction
+    data class ClearCertPin(val guid: String) : MainAction
+    data class UpdateCertPin(val guid: String, val sha256: String) : MainAction
     data object LocateSelectedServer : MainAction
 
     data class SelectGroup(val groupId: String) : MainAction

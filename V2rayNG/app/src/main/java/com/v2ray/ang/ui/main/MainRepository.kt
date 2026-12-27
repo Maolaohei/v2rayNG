@@ -9,6 +9,7 @@ import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.ConnectionTestResult
+import com.v2ray.ang.dto.CertPinMismatch
 import com.v2ray.ang.dto.RealPingResult
 import com.v2ray.ang.dto.SubscriptionUpdateResult
 import com.v2ray.ang.dto.TestServiceMessage
@@ -56,6 +57,10 @@ class MainRepository(
                 AppConfig.MSG_STATE_START_FAILURE -> MainServiceEvent.StateStartFailure(
                     safeIntent.getStringExtra("content")
                 )
+
+                AppConfig.MSG_STATE_CERT_PIN_MISMATCH -> safeIntent
+                    .serializable<CertPinMismatch>("content")
+                    ?.let { MainServiceEvent.CertPinMismatchDetected(it) }
 
                 AppConfig.MSG_STATE_STOP_SUCCESS -> MainServiceEvent.StateStopSuccess
                 AppConfig.MSG_MEASURE_DELAY_RESULT -> safeIntent
@@ -159,6 +164,13 @@ class MainRepository(
 
     override fun decodeServerConfig(guid: String): ProfileItem? =
         MmkvManager.decodeServerConfig(guid)
+
+    override fun setCertPin(guid: String, sha256: String?) {
+        val profile = MmkvManager.decodeServerConfig(guid) ?: return
+        val normalized = sha256?.trim()?.takeIf { it.isNotEmpty() }
+        if (profile.pinnedCA256 == normalized) return
+        MmkvManager.encodeServerConfig(guid, profile.copy(pinnedCA256 = normalized))
+    }
 
     override fun decodeAffiliationInfo(guid: String): ServerAffiliationInfo? =
         MmkvManager.decodeServerAffiliationInfo(guid)

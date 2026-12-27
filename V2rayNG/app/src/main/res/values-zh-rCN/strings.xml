@@ -585,6 +585,12 @@
     <string name="home_error_dismiss">知道了</string>
     <string name="home_error_retry">重试</string>
     <string name="home_error_title">启动失败</string>
+    <string name="home_cert_pin_mismatch_title">证书指纹与固定值不匹配</string>
+    <string name="home_cert_pin_mismatch_body">服务端证书已变化（固定 %1$s，当前 %2$s），连接会失败。请清除或更新证书指纹。</string>
+    <string name="home_cert_pin_clear">清除固定</string>
+    <string name="home_cert_pin_update">使用当前证书</string>
+    <string name="toast_cert_pin_cleared">已清除证书固定，正在重连</string>
+    <string name="toast_cert_pin_updated">已更新证书固定，正在重连</string>
     <string name="home_error_use_vpn">改用 VPN</string>
     <string name="home_goto_subscription_hint">请在「订阅」页切换节点</string>
     <string name="home_manage_subscriptions">管理订阅</string>

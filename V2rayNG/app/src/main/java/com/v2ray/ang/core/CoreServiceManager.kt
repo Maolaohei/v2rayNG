@@ -16,11 +16,13 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.contracts.IDialerService
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.dto.ConnectionTestResult
+import com.v2ray.ang.dto.CertPinMismatch
 import com.v2ray.ang.dto.OutboundTrafficStat
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.BrowserDialerMode
 import com.v2ray.ang.extension.isNotNullEmpty
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.CertificateFingerprintManager
 import com.v2ray.ang.handler.NotificationManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.handler.TrafficStatsManager
@@ -261,6 +263,7 @@ object CoreServiceManager {
             if (!isReload && notifyStartSuccess) {
                 MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
             }
+            verifyTlsPin(service, guid, config)
             NotificationManager.startSpeedNotification()
             LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
         } catch (e: Exception) {
@@ -273,6 +276,29 @@ object CoreServiceManager {
                 }
             }
             throw e
+        }
+    }
+
+    /**
+     * Probes the selected server with its configured TLS certificate pin after start.
+     * Only a confirmed mismatch is surfaced to the UI; network failures stay silent so
+     * this diagnostic never misreports a temporary outage as a broken pin.
+     */
+    private fun verifyTlsPin(service: Service, guid: String, config: ProfileItem) {
+        if (config.pinnedCA256.isNullOrBlank()) return
+        coreOpScope.launch {
+            delay(1500L)
+            if (MmkvManager.getSelectServer() != guid || !isRunning()) return@launch
+            val check = CertificateFingerprintManager.checkPin(config)
+            if (check is CertificateFingerprintManager.CertPinCheck.Mismatch) {
+                if (MmkvManager.getSelectServer() != guid || !isRunning()) return@launch
+                LogUtil.w(AppConfig.TAG, "StartCore-Manager: TLS pin mismatch for ${config.remarks}")
+                MessageHelper.sendMsg2UI(
+                    service,
+                    AppConfig.MSG_STATE_CERT_PIN_MISMATCH,
+                    CertPinMismatch(guid, check.pinned, check.actual, config.sni),
+                )
+            }
         }
     }
 

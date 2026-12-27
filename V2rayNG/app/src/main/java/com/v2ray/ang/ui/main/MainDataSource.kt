@@ -32,6 +32,7 @@ interface MainDataSource : Closeable {
 
     fun getServerGuidList(groupId: String): List<String>
     fun decodeServerConfig(guid: String): ProfileItem?
+    fun setCertPin(guid: String, sha256: String?)
     fun decodeAffiliationInfo(guid: String): ServerAffiliationInfo?
 
     fun encodeServerList(guids: List<String>, groupId: String)

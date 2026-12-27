@@ -128,7 +128,7 @@ class MainViewModel(
             MainServiceEvent.StateStartSuccess -> {
                 toastSuccess(R.string.toast_services_success)
                 updateRunningState(true).also {
-                    _uiState.update { state -> state.copy(lastStartError = null) }
+                    _uiState.update { state -> state.copy(lastStartError = null, certPinMismatch = null) }
                 }
             }
 
@@ -142,7 +142,14 @@ class MainViewModel(
                 _uiState.update { it.copy(lastStartError = event.message?.takeIf(String::isNotBlank)) }
             }
 
-            MainServiceEvent.StateStopSuccess -> updateRunningState(false)
+            is MainServiceEvent.CertPinMismatchDetected -> {
+                _uiState.update { it.copy(certPinMismatch = event.mismatch) }
+            }
+
+            MainServiceEvent.StateStopSuccess -> {
+                updateRunningState(false)
+                _uiState.update { it.copy(certPinMismatch = null) }
+            }
             is MainServiceEvent.MeasureDelayResult -> {
                 if (!uiState.value.isRunning) return
                 _uiState.update { it.copy(isTesting = false, status = MainStatus.ConnectionTest(event.result)) }
@@ -277,6 +284,19 @@ class MainViewModel(
             is MainAction.Search -> filterConfig(action.query)
             is MainAction.ImportBatchConfig -> importBatchConfig(action.configText)
             MainAction.LocateHandled -> consumeLocateTarget()
+            MainAction.DismissCertPinMismatch -> {
+                _uiState.update { it.copy(certPinMismatch = null) }
+            }
+            is MainAction.ClearCertPin -> {
+                dataSource.setCertPin(action.guid, null)
+                _uiState.update { it.copy(certPinMismatch = null) }
+                toastSuccess(R.string.toast_cert_pin_cleared)
+            }
+            is MainAction.UpdateCertPin -> {
+                dataSource.setCertPin(action.guid, action.sha256)
+                _uiState.update { it.copy(certPinMismatch = null) }
+                toastSuccess(R.string.toast_cert_pin_updated)
+            }
             is MainAction.ShareQRCode -> {
                 val bitmap = dataSource.share2QRCode(action.guid)
                 _uiState.update { it.copy(shareQRCodeBitmap = bitmap) }
@@ -296,6 +316,9 @@ class MainViewModel(
             is MainAction.SelectRunMode,
             MainAction.RetryServiceStart,
             MainAction.DismissStartError,
+            MainAction.DismissCertPinMismatch,
+            is MainAction.ClearCertPin,
+            is MainAction.UpdateCertPin,
             MainAction.LocateSelectedServer,
             is MainAction.EditServer,
             is MainAction.ShareClipboard,

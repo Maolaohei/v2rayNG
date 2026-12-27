@@ -255,6 +255,7 @@ fun MainScreen(
                         isSwitchingMode = uiState.isSwitchingMode,
                         pendingRunMode = uiState.pendingRunMode,
                         startError = uiState.lastStartError,
+                        certPinMismatch = uiState.certPinMismatch,
                         onAction = onAction,
                         onOpenSubscriptions = { selectedTab = MainTab.Subscription },
                         modifier = Modifier.padding(innerPadding)

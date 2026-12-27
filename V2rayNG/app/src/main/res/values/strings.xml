@@ -608,6 +608,12 @@
     <string name="home_error_use_vpn">Use VPN</string>
     <string name="home_error_dismiss">OK</string>
     <string name="home_error_title">Could not start</string>
+    <string name="home_cert_pin_mismatch_title">Certificate pin mismatch</string>
+    <string name="home_cert_pin_mismatch_body">The server certificate changed (pinned %1$s, current %2$s). Connections will fail until the pin is updated or cleared.</string>
+    <string name="home_cert_pin_clear">Clear pin</string>
+    <string name="home_cert_pin_update">Use current</string>
+    <string name="toast_cert_pin_cleared">Certificate pin cleared, reconnecting</string>
+    <string name="toast_cert_pin_updated">Certificate pin updated, reconnecting</string>
     <string name="home_select_node_hint">Select a config, then start</string>
     <string name="home_speed_upload">Upload</string>
     <string name="home_speed_download">Download</string>
