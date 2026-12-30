@@ -88,24 +88,4 @@ class CoreOutboundBuilderMuxTest {
         }
         assertNull(mux(xhttp))
     }
-
-    @Test
-    fun xdriveAlwaysEnablesMuxAndDropsInvalidUdp443Policy() {
-        val mux = requireNotNull(
-            mux(
-                profile(EConfigType.VLESS).apply {
-                    network = NetworkType.XDRIVE.type
-                    xdriveService = "google-drive"
-                    muxEnabled = false
-                    muxMaxInnerConns = 0
-                    muxXudpProxyUDP443 = "skip"
-                    muxMaxReuseTimes = 32
-                }
-            )
-        )
-
-        assertEquals(8, mux["maxInnerConns"].asInt)
-        assertFalse(mux.has("xudpProxyUDP443"))
-        assertEquals(32, mux["maxReuseTimes"].asInt)
-    }
 }

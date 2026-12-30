@@ -273,13 +273,6 @@ internal fun CoreDnsProxyPage() {
 /** Mux, TLS fragmentation and Observatory scheduling. */
 @Composable
 internal fun ProxyProtocolPage(viewModel: SettingsViewModel) {
-    var mux by rememberMmkvBool(AppConfig.PREF_MUX_ENABLED, false)
-    var muxConcurrency by rememberMmkvString(AppConfig.PREF_MUX_CONCURRENCY, "8")
-    var muxXudpConcurrency by rememberMmkvString(
-        AppConfig.PREF_MUX_XUDP_CONCURRENCY,
-        AppConfig.DEFAULT_MUX_XUDP_CONCURRENCY
-    )
-    var muxXudpQuic by rememberMmkvString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
     var fragment by rememberMmkvBool(AppConfig.PREF_FRAGMENT_ENABLED, false)
     var fragmentPackets by rememberMmkvString(AppConfig.PREF_FRAGMENT_PACKETS, "tlshello")
     var fragmentLength by rememberMmkvString(AppConfig.PREF_FRAGMENT_LENGTH, "50-100")
@@ -306,49 +299,12 @@ internal fun ProxyProtocolPage(viewModel: SettingsViewModel) {
         AppConfig.OBSERVATORY_LEAST_LOAD_TIMEOUT
     )
 
-    val xudpQuicEntries = stringArrayResource(R.array.mux_xudp_quic_entries).toList()
-    val xudpQuicValues = stringArrayResource(R.array.mux_xudp_quic_value).toList()
     val fragmentPacketsEntries = stringArrayResource(R.array.fragment_packets).toList()
     val fragmentPacketsValues = stringArrayResource(R.array.fragment_packets).toList()
     val observatoryLeastLoadMethodEntries =
         stringArrayResource(R.array.observatory_least_load_method).toList()
     val observatoryLeastLoadMethodValues =
         stringArrayResource(R.array.observatory_least_load_method).toList()
-    val muxXudpConcurrencyInt =
-        muxXudpConcurrency.toIntOrNull() ?: AppConfig.DEFAULT_MUX_XUDP_CONCURRENCY.toInt()
-
-    MoreSectionLabel(R.string.title_mux_settings)
-    SettingsGroupCard {
-        SettingsSwitchItem(
-            title = stringResource(R.string.title_pref_mux_enabled),
-            summary = stringResource(R.string.summary_pref_mux_enabled),
-            checked = mux,
-            onCheckedChange = { mux = it }
-        )
-        SettingsEditItem(
-            title = stringResource(R.string.title_pref_mux_concurrency),
-            value = muxConcurrency,
-            enabled = mux,
-            keyboardNumber = true,
-            onValueChanged = { muxConcurrency = it }
-        )
-        SettingsEditItem(
-            title = stringResource(R.string.title_pref_mux_xudp_concurrency),
-            value = muxXudpConcurrency,
-            enabled = mux,
-            keyboardNumber = true,
-            onValueChanged = { muxXudpConcurrency = it }
-        )
-        SettingsListItem(
-            title = stringResource(R.string.title_pref_mux_xudp_quic),
-            entries = xudpQuicEntries,
-            values = xudpQuicValues,
-            selectedValue = muxXudpQuic,
-            enabled = mux && muxXudpConcurrencyInt >= 0,
-            onSelected = { muxXudpQuic = it }
-        )
-    }
-
     MoreSectionLabel(R.string.title_fragment_settings)
     SettingsGroupCard {
         SettingsSwitchItem(
